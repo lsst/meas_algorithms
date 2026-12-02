@@ -92,12 +92,17 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
         for footprint in footprints:
             self.assertTrue(exposure.getBBox().contains(footprint.getBBox()))
 
-        starletResult = scl.detect.detect_peaks(
-            images=exposure.image.array[None],
-            variance=exposure.variance.array[None],
+        starlets, sigma = scl.detect.build_detection_starlets(
+            exposure.image.array[None],
+            exposure.variance.array[None],
             scales=config.starletScales,
             generation=config.generation,
-            first_scale=config.firstScale,
+        )
+        scales = np.arange(config.firstScale, len(starlets) - 1)
+        starletResult = scl.detect.detect_peaks(
+            detection_image=starlets[scales],
+            sigma=sigma[scales],
+            link_radius=scl.detect.starlet_link_radius(scales, self.starSigma*SIGMA_TO_FWHM),
             origin=(exposure.getY0(), exposure.getX0()),
             min_separation=0,
             min_area=config.minPixels,
@@ -259,31 +264,34 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
         self.assertFloatsAlmostEqual(float(single), 2.0)
 
     def testThresholdTypeReachesPeakDetection(self) -> None:
-        """The starlet coefficients are standardized by the same noise as the
+        """The filtered planes are standardized by the same noise as the
         footprints, so the choice reaches scarlet lite too."""
         exposure = self._makeExtendedExposure()
         expected = {"pixel_stdev": "pixel", "stdev": "median"}
-        for thresholdType, varianceMode in expected.items():
-            config = MultiResolutionDetectionConfig()
-            config.thresholdType = thresholdType
-            config.reEstimateBackground = False
-            schema = afwTable.SourceTable.makeMinimalSchema()
-            task = MultiResolutionDetectionTask(schema=schema, config=config)
-            seen = []
-            original = multiResolutionDetection.scl.detect.detect_peaks
+        builders = {"starlet": "build_detection_starlets",
+                    "compensatedPsf": "build_compensated_gaussians"}
+        for peakFilter, builder in builders.items():
+            for thresholdType, varianceMode in expected.items():
+                config = MultiResolutionDetectionConfig()
+                config.peakFilter = peakFilter
+                config.thresholdType = thresholdType
+                config.reEstimateBackground = False
+                schema = afwTable.SourceTable.makeMinimalSchema()
+                task = MultiResolutionDetectionTask(schema=schema, config=config)
+                seen = []
+                original = getattr(multiResolutionDetection.scl.detect, builder)
 
-            def recording(*args, **kwargs):
-                seen.append(kwargs["variance_mode"])
-                return original(*args, **kwargs)
+                def recording(*args, **kwargs):
+                    seen.append(kwargs["variance_mode"])
+                    return original(*args, **kwargs)
 
-            with unittest.mock.patch.object(multiResolutionDetection.scl.detect,
-                                            "detect_peaks", recording):
-                results = task.run(afwTable.SourceTable.make(schema), exposure.clone())
-            self.assertEqual(seen, [varianceMode])
-            # The noise the coefficients were divided by follows the choice.
-            self.assertEqual(results.sigma.ndim, 4)
-            perPixel = varianceMode == "pixel"
-            self.assertEqual(results.sigma.shape[-2:] != (1, 1), perPixel)
+                with unittest.mock.patch.object(multiResolutionDetection.scl.detect, builder, recording):
+                    results = task.run(afwTable.SourceTable.make(schema), exposure.clone())
+                self.assertEqual(seen, [varianceMode])
+                # The noise the planes were divided by follows the choice.
+                self.assertEqual(results.sigma.ndim, 4)
+                perPixel = varianceMode == "pixel"
+                self.assertEqual(results.sigma.shape[-2:] != (1, 1), perPixel)
 
     def testThresholdTypeChangesFootprints(self) -> None:
         """A depth step across the image is treated differently by the two
@@ -394,7 +402,8 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
             self.assertIn("polarity", table.colnames)
             self.assertGreater(len(table), 0)
         self.assertIsNotNone(results.significanceMap)
-        self.assertIsNotNone(results.starlets)
+        # The finest scale and the coarse residual are not searched.
+        self.assertEqual(results.detectionImage.shape[0], task.config.starletScales - task.config.firstScale)
 
         # The DETECTED plane is set on the exposure.
         mask = exposure.mask
@@ -415,7 +424,7 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
 
         self.assertGreaterEqual(len(results.sources), len(self.coords))
         self.assertEqual(results.significanceMap.shape[1], len(bands) + 1)
-        self.assertEqual(results.starlets.shape[1], len(bands))
+        self.assertEqual(results.detectionImage.shape[1], len(bands))
         # One background per band, so that each can be added back to its own.
         self.assertEqual(len(results.background), len(bands))
         for background in results.background:
@@ -424,6 +433,34 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
             mask = single.mask
             detected = (mask.array & mask.getPlaneBitMask("DETECTED")) > 0
             self.assertGreater(detected.sum(), 0)
+
+    def testCompensatedPsf(self) -> None:
+        """The compensated PSF filter finds the stars in a single plane per
+        band."""
+        bands = ["g", "r", "i"]
+        exposures = [self._makeExposure(offset=1000 * i) for i in range(len(bands))]
+        mExposure = afwImage.MultibandExposure.fromExposures(bands, exposures)
+
+        config = MultiResolutionDetectionConfig()
+        config.peakFilter = "compensatedPsf"
+        config.thresholdPolarity = "both"
+        config.reEstimateBackground = False
+        schema = afwTable.SourceTable.makeMinimalSchema()
+        task = MultiResolutionDetectionTask(schema=schema, config=config)
+        results = task.run(afwTable.SourceTable.make(schema), mExposure)
+
+        self.assertEqual(results.detectionImage.shape, (1, len(bands)) + mExposure.image.array.shape[1:])
+        self.assertEqual(results.significanceMap.shape[:2], (1, len(bands) + 1))
+        # Every star is a peak in each band and in the chi^2 plane.
+        positive = results.peaks[results.peaks["polarity"] == 1]
+        allPlanes = (1 << len(bands) + 1) - 1
+        for x, y, _, _ in self.coords:
+            distance = np.hypot(positive["x"] - x, positive["y"] - y)
+            self.assertLessEqual(distance.min(), 1)
+            self.assertEqual(positive["band_flags"][np.argmin(distance)], allPlanes)
+        self.assertTrue(np.all(results.peaks["template"] == 0))
+        self.assertEqual(len(results.peaks.meta["link_radius"]), 1)
+        self.assertIsInstance(results.negative, afwDet.FootprintSet)
 
     def testStructureColumns(self) -> None:
         """The structure threshold must reach the peak table, and the peak

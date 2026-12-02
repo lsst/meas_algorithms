@@ -55,6 +55,17 @@ VARIANCE_MODE = {"pixel_stdev": "pixel", "stdev": "median"}
 class MultiResolutionDetectionConfig(SourceDetectionConfig):
     """Configuration parameters for the MultiResolutionDetectionTask.
     """
+    peakFilter = pexConfig.ChoiceField(
+        doc="The compensated filter that peaks are detected in.",
+        dtype=str, default="starlet",
+        allowed={
+            "starlet": "The starlet scales from firstScale up to starletScales, so that sources are "
+                       "detected at several resolutions.",
+            "compensatedPsf": "Each band convolved with a Gaussian approximation of its PSF, minus the "
+                              "same image convolved a second time. This is a single resolution matched "
+                              "to the PSF; the starlet fields are ignored.",
+        },
+    )
     starletScales = pexConfig.Field(
         doc="The maximum number of starlet scales to use in the multi-resolution detection.",
         dtype=int, default=3,
@@ -151,8 +162,10 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
     Notes
     -----
     This task uses the starlet transform as a compensated filter to detect
-    sources at multiple scales, and (optionally) multiple bands.
-    Once the starlet coefficients are built, a significance map is made that
+    sources at multiple scales, and (optionally) multiple bands. With
+    ``config.peakFilter="compensatedPsf"`` the starlet scales are replaced by
+    a single compensated Gaussian matched to the PSF of each band.
+    Once the filtered planes are built, a significance map is made that
     converts images into units of sigma and creates a chi^2 image
     (if multiple bands are used). Candidate peaks are then detected in each
     significance map using a watershed algorithm. Next the peaks are merged
@@ -308,7 +321,14 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         results : `lsst.pipe.base.Struct`
             See `_mergePeaksAndFootprints` for the contents. In addition
             `finalizeFootprints` adds the ``numPos``, ``numPosPeaks``,
-            ``numNeg`` and ``numNegPeaks`` counts.
+            ``numNeg`` and ``numNegPeaks`` counts, and:
+
+            ``detectionImage``
+                The filtered planes the peaks were detected in, with shape
+                ``(n_templates, n_bands, Ny, Nx)``. (`numpy.ndarray`)
+            ``sigma``
+                The noise of ``detectionImage``, shaped to broadcast against
+                it. (`numpy.ndarray`)
         """
         isMultiband = hasattr(exposure, "bands")
         x0, y0 = exposure.getBBox().getMin()
@@ -351,16 +371,20 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             badPixels = (masks & badPixelMask) > 0
             # Zeroing the flagged pixels keeps the starlet transform finite and
             # bounds its ringing; badPixels then suppresses the peaks that
-            # ringing seeds around a bad region.
+            # ringing seeds around a bad region. A zeroed pixel adds no noise
+            # to the coefficients, which a NaN variance tells detect_peaks.
             images[badPixels] = 0
+            variance = np.where(badPixels, np.nan, variance)
 
-        # Find peaks using starlets as compensated filters
+        # Find peaks in a compensated filter of the image. The filter is
+        # linear, so the negative sources are the peaks of its negation.
+        filtered = self._buildDetectionImage(images, variance, fwhm)
         positive = None
         negative = None
         if self.config.thresholdPolarity in ("positive", "both"):
-            positive = self._detectPeaks(images, variance, (y0, x0), fwhm, badPixels)
+            positive = self._detectPeaks(filtered, (y0, x0), fwhm, badPixels)
         if self.config.thresholdPolarity in ("negative", "both"):
-            negative = self._detectPeaks(-images, variance, (y0, x0), fwhm, badPixels)
+            negative = self._detectPeaks(filtered, (y0, x0), fwhm, badPixels, negate=True)
 
         # Find footprints on the image itself, where extended sources keep the
         # flux that the starlet coefficients suppress.
@@ -369,6 +393,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         )
 
         results = self._mergePeaksAndFootprints(exposure, footprintResults, positive, negative)
+        results.detectionImage = filtered.image
+        results.sigma = filtered.sigma
 
         # Grow the footprints and set the DETECTED mask planes. The footprints
         # live in a single coordinate system, so growing once is enough; the
@@ -439,15 +465,13 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             psfs.append(self.getPsf(single, sigma=bandSigma))
         return psfs
 
-    def _detectPeaks(
+    def _buildDetectionImage(
         self,
         images: np.ndarray,
         variance: np.ndarray,
-        origin: tuple[int, int],
         fwhm: list[float],
-        badPixels: np.ndarray | None = None,
-    ) -> scl.detect.PeakDetectionResult:
-        """Run the scarlet lite peak detection on a set of images.
+    ) -> pipeBase.Struct:
+        """Filter the images with the configured compensated filter.
 
         Parameters
         ----------
@@ -455,14 +479,96 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             The images to detect on, with shape ``(n_bands, Ny, Nx)``.
         variance:
             The per-pixel variance, with the same shape as ``images``.
+        fwhm:
+            The PSF full width at half maximum of each band, in pixels.
+
+        Returns
+        -------
+        filtered : `lsst.pipe.base.Struct`
+            A `~lsst.pipe.base.Struct` containing:
+
+            ``image``
+                The filtered planes to search for peaks, with shape
+                ``(n_templates, n_bands, Ny, Nx)``. (`numpy.ndarray`)
+            ``sigma``
+                The noise of ``image``, shaped to broadcast against it.
+                (`numpy.ndarray`)
+            ``linkRadius``
+                The radius in pixels within which peaks of different planes
+                are merged, one per template. (`numpy.ndarray`)
+            ``kernelFwhm``
+                The full width at half maximum of a point source in each
+                plane, with shape ``(n_templates, n_bands)``.
+                (`numpy.ndarray`)
+            ``dilationRadius``
+                The radius in pixels by which the bad pixel mask is grown,
+                one per template. (`numpy.ndarray`)
+        """
+        varianceMode = VARIANCE_MODE[self.config.thresholdType]
+        bandFwhm = np.asarray(fwhm, dtype=float)
+        if self.config.peakFilter == "starlet":
+            starlets, sigma = scl.detect.build_detection_starlets(
+                images,
+                variance,
+                scales=self.config.starletScales,
+                generation=self.config.generation,
+                variance_mode=varianceMode,
+            )
+            # The last plane is the coarse residual, which is not a
+            # compensated filter.
+            scales = np.arange(self.config.firstScale, len(starlets) - 1)
+            return pipeBase.Struct(
+                image=starlets[scales],
+                sigma=sigma[scales],
+                linkRadius=scl.detect.starlet_link_radius(scales, bandFwhm.max()),
+                kernelFwhm=scl.detect.starlet_kernel_fwhm(bandFwhm[None, :], scales[:, None]),
+                # The starlet kernel doubles in width with each scale, and
+                # its ringing with it.
+                dilationRadius=self.config.badPixelDilation*2.0**(scales - self.config.firstScale),
+            )
+
+        image, sigma = scl.detect.build_compensated_gaussians(
+            images,
+            variance,
+            psf_sigma=bandFwhm/SIGMA_TO_FWHM,
+            truncate=0.5*self.config.nSigmaForKernel,
+            variance_mode=varianceMode,
+        )
+        return pipeBase.Struct(
+            image=image,
+            sigma=sigma,
+            linkRadius=np.array([bandFwhm.max()]),
+            # A point source in the filtered image is the PSF convolved with
+            # itself, less a broader and fainter copy.
+            kernelFwhm=np.sqrt(2.0)*bandFwhm[None, :],
+            dilationRadius=np.array([self.config.badPixelDilation]),
+        )
+
+    def _detectPeaks(
+        self,
+        filtered: pipeBase.Struct,
+        origin: tuple[int, int],
+        fwhm: list[float],
+        badPixels: np.ndarray | None = None,
+        negate: bool = False,
+    ) -> scl.detect.PeakDetectionResult:
+        """Run the scarlet lite peak detection on a filtered image.
+
+        Parameters
+        ----------
+        filtered:
+            The filtered image and its description, from
+            `_buildDetectionImage`.
         origin:
             The ``(y, x)`` location of the lower corner of the images.
         fwhm:
             The PSF full width at half maximum of each band, in pixels.
         badPixels:
-            Per-band boolean mask with the same shape as ``images``, `True`
+            Per-band boolean mask with shape ``(n_bands, Ny, Nx)``, `True`
             where a band is bad. Peaks near a bad region are suppressed in the
             bands that flag it. `None` disables the suppression.
+        negate:
+            Detect on the negated image, to find negative sources.
 
         Returns
         -------
@@ -470,11 +576,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             The detected peaks and the intermediate detection products.
         """
         return scl.detect.detect_peaks(
-            images=images,
-            variance=variance,
-            scales=self.config.starletScales,
-            generation=self.config.generation,
-            first_scale=self.config.firstScale,
+            detection_image=-filtered.image if negate else filtered.image,
+            sigma=filtered.sigma,
             origin=origin,
             min_separation=None,
             min_area=self.config.minPixels,
@@ -482,9 +585,10 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             footprint_thresh=self.config.filterThreshold,
             psf_fwhm=fwhm,
             kappa=self.config.saddleThreshold,
-            variance_mode=VARIANCE_MODE[self.config.thresholdType],
             bad_pixel_mask=badPixels,
-            dilation_radius=self.config.badPixelDilation,
+            dilation_radius=filtered.dilationRadius,
+            link_radius=filtered.linkRadius,
+            kernel_fwhm=filtered.kernelFwhm,
             structure_thresh=self.config.structureThreshold,
         )
 
@@ -825,15 +929,9 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
                 The connected components of the position graph, with a
                 ``polarity`` column. (`astropy.table.Table`)
             ``significanceMap``
-                The per-scale significance map of the positive detection (or the
-                negative detection if only negative was run). (`numpy.ndarray`
-                or `None`)
-            ``starlets``
-                The multiband starlet coefficients, as for ``significanceMap``.
+                The per-template significance map of the positive detection
+                (or the negative detection if only negative was run).
                 (`numpy.ndarray` or `None`)
-            ``sigma``
-                The per-scale, per-band coefficient noise, as for
-                ``significanceMap``. (`numpy.ndarray` or `None`)
         """
         bbox = exposure.getBBox()
         # The peak tables record which footprint each peak landed in, so the
@@ -855,14 +953,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             components=self._joinPolarities(positive, negative, "components"),
         )
         primary = positive if positive is not None else negative
-        if primary is not None:
-            results.significanceMap = primary.significance_map
-            results.starlets = primary.starlets
-            results.sigma = primary.sigma
-        else:
-            results.significanceMap = None
-            results.starlets = None
-            results.sigma = None
+        results.significanceMap = primary.significance_map if primary is not None else None
         return results
 
     def _insertPeaks(
