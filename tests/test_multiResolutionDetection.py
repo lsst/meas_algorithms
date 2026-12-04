@@ -462,6 +462,42 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
         self.assertEqual(len(results.peaks.meta["link_radius"]), 1)
         self.assertIsInstance(results.negative, afwDet.FootprintSet)
 
+    def testBothFilters(self) -> None:
+        """The "both" filter searches the first starlet scale and the
+        compensated PSF as two templates."""
+        bands = ["g", "r", "i"]
+        exposures = [self._makeExposure(offset=1000 * i) for i in range(len(bands))]
+        schema = afwTable.SourceTable.makeMinimalSchema()
+
+        results = {}
+        for peakFilter in ("starlet", "compensatedPsf", "both"):
+            # Detection sets EDGE, which a later run would exclude.
+            mExposure = afwImage.MultibandExposure.fromExposures(
+                bands, [exposure.clone() for exposure in exposures]
+            )
+            config = MultiResolutionDetectionConfig()
+            config.peakFilter = peakFilter
+            config.reEstimateBackground = False
+            task = MultiResolutionDetectionTask(schema=schema, config=config)
+            results[peakFilter] = task.run(afwTable.SourceTable.make(schema), mExposure)
+
+        both = results["both"]
+        self.assertEqual(both.detectionImage.shape, (2, len(bands)) + mExposure.image.array.shape[1:])
+        np.testing.assert_array_equal(both.detectionImage[0], results["starlet"].detectionImage[0])
+        np.testing.assert_array_equal(both.detectionImage[1], results["compensatedPsf"].detectionImage[0])
+        np.testing.assert_array_equal(both.sigma[0], results["starlet"].sigma[0])
+        np.testing.assert_array_equal(both.sigma[1], results["compensatedPsf"].sigma[0])
+        np.testing.assert_array_equal(
+            both.peaks.meta["link_radius"],
+            [results["starlet"].peaks.meta["link_radius"][0],
+             results["compensatedPsf"].peaks.meta["link_radius"][0]],
+        )
+        # Every star is found in both templates.
+        for x, y, _, _ in self.coords:
+            distance = np.hypot(both.peaks["x"] - x, both.peaks["y"] - y)
+            self.assertLessEqual(distance.min(), 1)
+            self.assertEqual(both.peaks["template_flags"][np.argmin(distance)], 0b11)
+
     def testStructureColumns(self) -> None:
         """The structure threshold must reach the peak table, and the peak
         count must agree with the ids."""
