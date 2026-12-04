@@ -64,6 +64,9 @@ class MultiResolutionDetectionConfig(SourceDetectionConfig):
             "compensatedPsf": "Each band convolved with a Gaussian approximation of its PSF, minus the "
                               "same image convolved a second time. This is a single resolution matched "
                               "to the PSF; the starlet fields are ignored.",
+            "both": "The firstScale starlet followed by the compensated PSF. The compensated PSF "
+                    "stands in for the coarser starlet scales, which are prone to peaks midway "
+                    "between neighboring sources; starletScales is ignored.",
         },
     )
     starletScales = pexConfig.Field(
@@ -164,7 +167,9 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
     This task uses the starlet transform as a compensated filter to detect
     sources at multiple scales, and (optionally) multiple bands. With
     ``config.peakFilter="compensatedPsf"`` the starlet scales are replaced by
-    a single compensated Gaussian matched to the PSF of each band.
+    a single compensated Gaussian matched to the PSF of each band, and with
+    ``config.peakFilter="both"`` the first starlet scale is searched alongside
+    that compensated Gaussian.
     Once the filtered planes are built, a significance map is made that
     converts images into units of sigma and creates a chi^2 image
     (if multiple bands are used). Candidate peaks are then detected in each
@@ -506,43 +511,53 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         """
         varianceMode = VARIANCE_MODE[self.config.thresholdType]
         bandFwhm = np.asarray(fwhm, dtype=float)
-        if self.config.peakFilter == "starlet":
+        peakFilter = self.config.peakFilter
+        templates = []
+        if peakFilter in ("starlet", "both"):
+            firstScale = self.config.firstScale
+            # A starlet scale does not depend on the coarser ones, so "both"
+            # only transforms as far as the scale it uses.
+            nScales = self.config.starletScales if peakFilter == "starlet" else firstScale + 1
             starlets, sigma = scl.detect.build_detection_starlets(
                 images,
                 variance,
-                scales=self.config.starletScales,
+                scales=nScales,
                 generation=self.config.generation,
                 variance_mode=varianceMode,
             )
             # The last plane is the coarse residual, which is not a
             # compensated filter.
-            scales = np.arange(self.config.firstScale, len(starlets) - 1)
-            return pipeBase.Struct(
+            scales = np.arange(firstScale, len(starlets) - 1)
+            templates.append(pipeBase.Struct(
                 image=starlets[scales],
                 sigma=sigma[scales],
                 linkRadius=scl.detect.starlet_link_radius(scales, bandFwhm.max()),
                 kernelFwhm=scl.detect.starlet_kernel_fwhm(bandFwhm[None, :], scales[:, None]),
                 # The starlet kernel doubles in width with each scale, and
                 # its ringing with it.
-                dilationRadius=self.config.badPixelDilation*2.0**(scales - self.config.firstScale),
+                dilationRadius=self.config.badPixelDilation*2.0**(scales - firstScale),
+            ))
+        if peakFilter in ("compensatedPsf", "both"):
+            image, sigma = scl.detect.build_compensated_gaussians(
+                images,
+                variance,
+                psf_sigma=bandFwhm/SIGMA_TO_FWHM,
+                truncate=0.5*self.config.nSigmaForKernel,
+                variance_mode=varianceMode,
             )
-
-        image, sigma = scl.detect.build_compensated_gaussians(
-            images,
-            variance,
-            psf_sigma=bandFwhm/SIGMA_TO_FWHM,
-            truncate=0.5*self.config.nSigmaForKernel,
-            variance_mode=varianceMode,
-        )
-        return pipeBase.Struct(
-            image=image,
-            sigma=sigma,
-            linkRadius=np.array([bandFwhm.max()]),
-            # A point source in the filtered image is the PSF convolved with
-            # itself, less a broader and fainter copy.
-            kernelFwhm=np.sqrt(2.0)*bandFwhm[None, :],
-            dilationRadius=np.array([self.config.badPixelDilation]),
-        )
+            templates.append(pipeBase.Struct(
+                image=image,
+                sigma=sigma,
+                linkRadius=np.array([bandFwhm.max()]),
+                # A point source in the filtered image is the PSF convolved
+                # with itself, less a broader and fainter copy.
+                kernelFwhm=np.sqrt(2.0)*bandFwhm[None, :],
+                dilationRadius=np.array([self.config.badPixelDilation]),
+            ))
+        return pipeBase.Struct(**{
+            name: np.concatenate([getattr(template, name) for template in templates])
+            for name in ("image", "sigma", "linkRadius", "kernelFwhm", "dilationRadius")
+        })
 
     def _detectPeaks(
         self,
