@@ -91,8 +91,8 @@ def backgroundFlatContext(maskedImage, doApply, backgroundToPhotometricRatio=Non
 
 
 class TooManyMaskedPixelsError(pipeBase.AlgorithmError):
-    """Raised when all pixels in the image are masked and no background
-    can be estimated.
+    """Raised when too many pixels in the image are masked to estimate a
+    background.
     """
 
     @property
@@ -154,6 +154,12 @@ class SubtractBackgroundConfig(pexConfig.Config):
     ignoredPixelMask = pexConfig.ListField(
         doc="Names of mask planes to ignore while estimating the background",
         dtype=str, default=["BAD", "EDGE", "DETECTED", "DETECTED_NEGATIVE", "NO_DATA", ],
+    )
+    minUnmaskedFraction = pexConfig.RangeField(
+        doc="Minimum fraction of pixels remaining after ignoredPixelMask is applied that is needed "
+            "to fit a background. Raise TooManyMaskedPixelsError if lower. The default only rejects "
+            "images with every pixel masked.",
+        dtype=float, default=0.0, min=0.0, max=1.0,
     )
     isNanSafe = pexConfig.Field(
         doc="Ignore NaNs when estimating the background",
@@ -322,6 +328,9 @@ class SubtractBackgroundTask(pipeBase.Task):
 
         Raises
         ------
+        TooManyMaskedPixelsError
+            Raised if the fraction of pixels outside
+            ``config.ignoredPixelMask`` is below ``config.minUnmaskedFraction``.
         RuntimeError
             Raised if lsst.afw.math.makeBackground returns None, an indicator
             of failure.
@@ -350,8 +359,16 @@ class SubtractBackgroundTask(pipeBase.Task):
         sctrl.setNanSafe(self.config.isNanSafe)
 
         self.log.debug("Ignoring mask planes: %s", ", ".join(self.config.ignoredPixelMask))
-        if (maskedImage.mask.getArray() & badMask).all():
+        maskArray = maskedImage.mask.array
+        unmaskedFraction = numpy.count_nonzero((maskArray & badMask) == 0)/maskArray.size
+        if unmaskedFraction == 0.0:
             raise TooManyMaskedPixelsError("All pixels masked. Cannot estimate background.")
+        if unmaskedFraction < self.config.minUnmaskedFraction:
+            raise TooManyMaskedPixelsError(
+                f"Only {unmaskedFraction:.4%} of pixels are outside the ignored mask planes "
+                f"{list(self.config.ignoredPixelMask)}, below the minimum of "
+                f"{self.config.minUnmaskedFraction:.4%}. Cannot estimate background."
+            )
 
         if algorithm is None:
             algorithm = self.config.algorithm
