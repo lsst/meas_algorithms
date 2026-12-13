@@ -100,9 +100,8 @@ class GaussianPsfFactory(Config):
     )
 
     def computeSizeAndSigma(self, fwhm=None):
-        """Compute kernel size and star width as sigma. The kernel size will be
-        odd unless minSize or maxSize is used and that value is even. Assumes
-        a valid config.
+        """Compute kernel size and star width as sigma. The kernel size is
+        always odd. Assumes a valid config.
 
         Parameters
         ----------
@@ -129,6 +128,9 @@ class GaussianPsfFactory(Config):
                 size = self.maxSize
             else:
                 size = desSize
+
+        if size % 2 == 0:
+            size += 1
 
         return size, fwhm * SigmaPerFwhm
 
