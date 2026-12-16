@@ -1,5 +1,7 @@
 // -*- LSST-C++ -*-
 
+#include "boost/format.hpp"
+#include "lsst/pex/exceptions.h"
 #include "lsst/geom/Box.h"
 #include "lsst/afw/table/io/Persistable.cc"
 #include "lsst/meas/algorithms/KernelPsf.h"
@@ -30,13 +32,30 @@ geom::Box2I KernelPsf::doComputeBBox(geom::Point2D const& position, afw::image::
     return _kernel->getBBox();
 }
 
+namespace {
+
+void checkKernelDimensions(afw::math::Kernel const& kernel) {
+    auto const dims = kernel.getDimensions();
+    if (dims.getX() % 2 != 1 || dims.getY() % 2 != 1) {
+        throw LSST_EXCEPT(pex::exceptions::InvalidParameterError,
+                          str(boost::format("PSF kernel dimensions must be odd; got %1% x %2%")
+                              % dims.getX() % dims.getY()));
+    }
+}
+
+}  // namespace
+
 KernelPsf::KernelPsf(afw::math::Kernel const& kernel, geom::Point2D const& averagePosition)
         : ImagePsf(!kernel.isSpatiallyVarying()),
           _kernel(kernel.clone()),
-          _averagePosition(averagePosition) {}
+          _averagePosition(averagePosition) {
+    checkKernelDimensions(*_kernel);
+}
 
 KernelPsf::KernelPsf(std::shared_ptr<afw::math::Kernel> kernel, geom::Point2D const& averagePosition)
-        : ImagePsf(!kernel->isSpatiallyVarying()), _kernel(kernel), _averagePosition(averagePosition) {}
+        : ImagePsf(!kernel->isSpatiallyVarying()), _kernel(kernel), _averagePosition(averagePosition) {
+    checkKernelDimensions(*_kernel);
+}
 
 std::shared_ptr<afw::detection::Psf> KernelPsf::clone() const { return std::make_shared<KernelPsf>(*this); }
 

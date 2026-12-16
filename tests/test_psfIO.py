@@ -28,6 +28,7 @@ import numpy as np
 
 import lsst.utils.tests
 import lsst.geom
+import lsst.pex.exceptions
 import lsst.afw.image as afwImage
 import lsst.afw.detection as afwDetection
 import lsst.afw.math as afwMath
@@ -339,6 +340,26 @@ class SingleGaussianPsfTestCase(unittest.TestCase):
         psf2 = algorithms.SingleGaussianPsf.readFits(filename)
         self.assertEqual(psf1.getSigma(), psf2.getSigma())
         os.remove(filename)
+
+
+class OddSizeTestCase(unittest.TestCase):
+    """Test that PSFs require odd dimensions."""
+
+    def testEvenSizesRejected(self):
+        for width, height in ((100, 101), (101, 100), (100, 100)):
+            with self.subTest(width=width, height=height):
+                with self.assertRaises(lsst.pex.exceptions.InvalidParameterError):
+                    algorithms.DoubleGaussianPsf(width, height, 2.0, 1.0, 0.0)
+                with self.assertRaises(lsst.pex.exceptions.InvalidParameterError):
+                    algorithms.SingleGaussianPsf(width, height, 2.0)
+                with self.assertRaises(lsst.pex.exceptions.InvalidParameterError):
+                    image = afwImage.ImageD(
+                        lsst.geom.Box2I(lsst.geom.Point2I(-width // 2, -height // 2),
+                                        lsst.geom.Extent2I(width, height))
+                    )
+                    image.array[:, :] = 1.0
+                    kernel = afwMath.FixedKernel(image)
+                    algorithms.KernelPsf(kernel)
 
 
 class DoubleGaussianPsfTestCase(unittest.TestCase):

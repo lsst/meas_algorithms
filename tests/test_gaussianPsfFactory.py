@@ -48,11 +48,11 @@ class GaussianPsfFactoryTestCase(lsst.utils.tests.TestCase):
                             naiveSize += 1
                     else:
                         naiveSize = fixedSize
-                    for minSize in (max(1, naiveSize-1), naiveSize, naiveSize + 2):
+                    for minSize in (max(1, naiveSize-4), max(1, naiveSize-1), naiveSize, naiveSize + 2):
                         if minSize <= 0:
                             continue
                         factory.minSize = minSize
-                        for maxSize in (naiveSize-1, naiveSize):
+                        for maxSize in (naiveSize-3, naiveSize-1, naiveSize, naiveSize + 3):
                             if maxSize <= 0:
                                 continue
                             if maxSize < minSize:
@@ -61,15 +61,18 @@ class GaussianPsfFactoryTestCase(lsst.utils.tests.TestCase):
                             for addWing in (False, True):
                                 factory.addWing = addWing
                                 size, sigma = factory.computeSizeAndSigma(predFwhm)
+                                self.assertEqual(size % 2, 1)
                                 self.assertAlmostEqual(sigma, SigmaPerFwhm * predFwhm)
 
                                 if fixedSize is not None:
-                                    self.assertEqual(fixedSize, size)
+                                    expectedSize = {None: None, 5: 5, 6: 7}[fixedSize]
+                                    self.assertEqual(size, expectedSize)
                                 else:
                                     if minSize is not None:
                                         self.assertLessEqual(minSize, size)
                                     if maxSize is not None:
-                                        self.assertGreaterEqual(maxSize, size)
+                                        # an even maxSize rounds up to the next odd size
+                                        self.assertLessEqual(size, maxSize if maxSize % 2 else maxSize + 1)
                                     if None not in (minSize, maxSize) and minSize < size < maxSize:
                                         self.assertEqual(naiveSize, size)
                                         self.assertEqual(size % 2, 1)

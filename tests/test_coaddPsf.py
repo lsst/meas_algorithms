@@ -136,7 +136,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
         # Each of the 9 has its peculiar Psf, Wcs, weight, and bounding box.
         for i in range(1, 10, 1):
             record = mycatalog.getTable().makeRecord()
-            psf = measAlg.DoubleGaussianPsf(100, 100, i, 1.00, 0.0)
+            psf = measAlg.DoubleGaussianPsf(101, 101, i, 1.00, 0.0)
             record.setPsf(psf)
             crpix = lsst.geom.PointD(i*1000.0, i*1000.0)
             wcs = afwGeom.makeSkyWcs(crpix=crpix, crval=self.crval, cdMatrix=self.cdMatrix)
@@ -181,7 +181,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
 
         # make a single record with an oblong Psf
         record = self.mycatalog.getTable().makeRecord()
-        psf = makeBiaxialGaussianPsf(100, 100, 6.0, 6.0, 0.0)
+        psf = makeBiaxialGaussianPsf(101, 101, 6.0, 6.0, 0.0)
         record.setPsf(psf)
         record.setWcs(wcs)
         record['weight'] = 1.0
@@ -209,7 +209,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
 
         # make a single record with an oblong Psf
         record = self.mycatalog.getTable().makeRecord()
-        psf = makeBiaxialGaussianPsf(100, 100, 1.0, 6.0, 0.0)
+        psf = makeBiaxialGaussianPsf(101, 101, 1.0, 6.0, 0.0)
         record.setPsf(psf)
         record.setWcs(wcs)
         record['weight'] = 1.0
@@ -228,11 +228,11 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
         sigma0 = 5
         # set the peak of the outer guassian to 0 so this is really a single gaussian.
 
-        psf = measAlg.DoubleGaussianPsf(60, 60, 1.5*sigma0, 1, 0.0)
+        psf = measAlg.DoubleGaussianPsf(61, 61, 1.5*sigma0, 1, 0.0)
 
         # Now make the catalog
         record = self.mycatalog.getTable().makeRecord()
-        psf = measAlg.DoubleGaussianPsf(100, 100, 10.0, 1.00, 1.0)
+        psf = measAlg.DoubleGaussianPsf(101, 101, 10.0, 1.00, 1.0)
         record.setPsf(psf)
         wcs = afwGeom.makeSkyWcs(crpix=self.crpix, crval=self.crval, cdMatrix=self.cdMatrix)
         record.setWcs(wcs)
@@ -254,7 +254,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
         sigma0 = 5
         # set the peak of the outer guassian to 0 so this is really a single gaussian.
 
-        psf = measAlg.DoubleGaussianPsf(60, 60, 1.5*sigma0, 1, 0.0)
+        psf = measAlg.DoubleGaussianPsf(61, 61, 1.5*sigma0, 1, 0.0)
 
         sigma = [5, 6, 7, 8]  # 5 pixels is the same as a sigma of 1 arcsec.
 
@@ -264,7 +264,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
 #       Imagine a ccd in each of positions +-1000 pixels from the center
         for i in range(4):
             record = self.mycatalog.getTable().makeRecord()
-            psf = measAlg.DoubleGaussianPsf(100, 100, sigma[i], 1.00, 1.0)
+            psf = measAlg.DoubleGaussianPsf(101, 101, sigma[i], 1.00, 1.0)
             record.setPsf(psf)
             crpix = lsst.geom.PointD(offsets[i][0], offsets[i][1])
             wcs = afwGeom.makeSkyWcs(crpix=crpix, crval=self.crval, cdMatrix=self.cdMatrix)
@@ -294,7 +294,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
         sigma0 = 5
         # set the peak of the outer guassian to 0 so this is really a single gaussian.
 
-        psf = measAlg.DoubleGaussianPsf(60, 60, 1.5*sigma0, 1, 0.0)
+        psf = measAlg.DoubleGaussianPsf(61, 61, 1.5*sigma0, 1, 0.0)
 
         sigma = [5, 6, 7, 8]  # 5 pixels is the same as a sigma of 1 arcsec.
 
@@ -304,7 +304,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
 #       Imagine a ccd in each of positions +-1000 pixels from the center
         for i in range(4):
             record = self.mycatalog.getTable().makeRecord()
-            psf = measAlg.DoubleGaussianPsf(100, 100, sigma[i], 1.00, 0.0)
+            psf = measAlg.DoubleGaussianPsf(101, 101, sigma[i], 1.00, 0.0)
             record.setPsf(psf)
             crpix = lsst.geom.PointD(offsets[i][0], offsets[i][1])
             wcs = afwGeom.makeSkyWcs(crpix=crpix, crval=self.crval, cdMatrix=self.cdMatrix)
@@ -375,7 +375,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
         # weight, bounding box, and valid region.
         for i in range(1, 10):
             record = self.mycatalog.getTable().makeRecord()
-            record.setPsf(measAlg.DoubleGaussianPsf(100, 100, i, 1.00, 0.0))
+            record.setPsf(measAlg.DoubleGaussianPsf(101, 101, i, 1.00, 0.0))
             crpix = lsst.geom.PointD(1000-10.0*i, 1000.0-10.0*i)
             wcs = afwGeom.makeSkyWcs(crpix=crpix, crval=self.crval, cdMatrix=self.cdMatrix)
             record.setWcs(wcs)
@@ -439,7 +439,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
 
         and resized raises a Not Implemented Error"""
         sigma0 = 5
-        size = [50, 60, 70, 80]
+        size = [51, 61, 71, 81]
 
         for i in range(4):
             record = self.mycatalog.getTable().makeRecord()
@@ -469,7 +469,7 @@ class CoaddPsfTest(lsst.utils.tests.TestCase):
         badId = 1  # ID of bad input
         for ii in range(3):
             record = self.mycatalog.addNew()
-            record.setPsf(measAlg.DoubleGaussianPsf(50, 50, 5.0, 1.00, 0.0))
+            record.setPsf(measAlg.DoubleGaussianPsf(51, 51, 5.0, 1.00, 0.0))
             cdMatrix = self.cdMatrix
             if ii == badId:
                 # This image has bad astrometry:
