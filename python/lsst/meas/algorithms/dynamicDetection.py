@@ -12,7 +12,7 @@ from lsst.pex.config import Field, ConfigurableField, FieldValidationError
 
 from .detection import SourceDetectionConfig, SourceDetectionTask
 from .skyObjects import SkyObjectsTask
-from .subtractBackground import TooManyMaskedPixelsError
+from .subtractBackground import TooManyMaskedPixelsError, SubtractBackgroundConfig, SubtractBackgroundTask
 
 from lsst.afw.detection import FootprintSet
 from lsst.afw.geom import makeCdMatrix, makeSkyWcs, SpanSet
@@ -99,7 +99,7 @@ class DynamicDetectionConfig(SourceDetectionConfig):
     minGoodPixelFraction = Field(dtype=float, default=0.005,
                                  doc="Minimum fraction of 'good' pixels required to be deemed "
                                  "worthwhile for an attempt at further processing.")
-    doThresholdScaling = Field(dtype=bool, default=True,
+    doThresholdScaling = Field(dtype=bool, default=False,  # True,
                                doc="Scale the threshold level to get empirically measured S/N requested?")
     minThresholdScaleFactor = Field(dtype=float, default=0.1, optional=True,
                                     doc="Mininum threshold scaling allowed (i.e. it will be set to this "
@@ -180,6 +180,8 @@ class DynamicDetectionConfig(SourceDetectionConfig):
         for maskStr in ["SAT"]:
             if maskStr not in self.skyObjects.avoidMask:
                 self.skyObjects.avoidMask.append(maskStr)
+            if maskStr not in self.background.ignoredPixelMask:
+                self.background.ignoredPixelMask.append(maskStr)
         self.maskPlanesToIgnoreInTempWide = ["DETECTED_NEGATIVE"]
 
     def validate(self):
@@ -470,6 +472,7 @@ class DynamicDetectionTask(SourceDetectionTask):
                 Results from preliminary detection pass.
                 (`lsst.pipe.base.Struct`)
         """
+        adaptBackgroundBinSize = 0
         if backgroundToPhotometricRatio is not None:
             raise RuntimeError("DynamicDetectionTask does not support backgroundToPhotometricRatio.")
         maskedImage = exposure.maskedImage
@@ -489,28 +492,13 @@ class DynamicDetectionTask(SourceDetectionTask):
                    "consideration")
             raise TooManyMaskedPixelsError(msg)
 
-        if not self.config.doThresholdScaling:
-            # This is to have some amount of a DETECTED mask for the tempWide
-            # subtraction.
+        with self.tempWideBackgroundContext(exposure):
+            # Could potentially smooth with a wider kernel than the PSF in
+            # order to better pick up the wings of stars and galaxies, but for
+            # now sticking with the PSF as that's more simple.
             psf = self.getPsf(exposure, sigma=sigma)
             convolveResults = self.convolveImage(maskedImage, psf, doSmooth=doSmooth)
-            middle = convolveResults.middle
-            sigma = convolveResults.sigma
-            prelim = self.applyThreshold(
-                middle, maskedImage.getBBox(), factor=4.0, factorNeg=6.0
-            )
-            self.finalizeFootprints(
-                maskedImage.mask, prelim, sigma, factor=4.0, factorNeg=6.0
-            )
-
-        with self.tempWideBackgroundContext(exposure):
             if self.config.doThresholdScaling:
-                # Could potentially smooth with a wider kernel than the PSF in
-                # order to better pick up the wings of stars and galaxies, but for
-                # now sticking with the PSF as that's more simple.
-                psf = self.getPsf(exposure, sigma=sigma)
-                convolveResults = self.convolveImage(maskedImage, psf, doSmooth=doSmooth)
-
                 if self.config.doBrightPrelimDetection:
                     brightDetectedMask, brightFactorNeg = self._computeBrightDetectionMask(
                         maskedImage, convolveResults)
@@ -599,12 +587,104 @@ class DynamicDetectionTask(SourceDetectionTask):
                 else:
                     nPeaksMax = 0
                     nPeaksTot = 0
+                    areaPerFootprintList = []
+                    for fp in results.positive.getFootprints():
+                        areaPerFootprintList.append(fp.getArea())
+                    baseBinSize = self.config.background.binSize
+                    deltaBinSize = min(int(baseBinSize/2), int(min(exposure.getBBox().getDimensions())/8))
+                    self.log.warning("baseBinSize = %d; deltaBinSize = %d", baseBinSize, deltaBinSize)
+                    nLarge4 = np.sum(
+                        # [area > 8.0*baseBinSize**2 for area in areaPerFootprintList]
+                        [area > 8.0*baseBinSize**2 for area in areaPerFootprintList]
+                    )
+                    nLarge3 = np.sum(
+                        # [area > 8.0*baseBinSize**2 for area in areaPerFootprintList]
+                        [area > 2.0*baseBinSize**2 for area in areaPerFootprintList]
+                    )
+                    nLarge2 = np.sum(
+                        # [area > 2.0*baseBinSize**2 for area in areaPerFootprintList]
+                        [area > baseBinSize**2 for area in areaPerFootprintList]
+                    )
+                    nLarge1 = np.sum(
+                        # [area > baseBinSize**2 for area in areaPerFootprintList]
+                        [area > baseBinSize**2/2.0 for area in areaPerFootprintList]
+                    )
+                    nLarge0 = np.sum(
+                       # [area > baseBinSize**2/5 for area in areaPerFootprintList]
+                       [area > baseBinSize**2/5.0 for area in areaPerFootprintList]
+                    )
+                    self.log.warning("Number of footprints with area > %.1f: %d",
+                                     8.0*baseBinSize**2, nLarge4)
+                    self.log.warning("Number of footprints with area > %.1f: %d",
+                                     2.0*baseBinSize**2, nLarge3)
+                    self.log.warning("Number of footprints with area > %.1f: %d",
+                                     baseBinSize**2, nLarge2)
+                    self.log.warning("Number of footprints with area > %.1f: %d",
+                                     baseBinSize**2/2.0, nLarge1)
+                    self.log.warning("Number of footprints with area > %.1f: %d",
+                                     baseBinSize**2/5.0, nLarge0)
+
+                    if 1:
+                        if nLarge0 > 300 or nLarge1 > 80 or nLarge2 > 20 or nLarge3 > 0:
+                            adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                         baseBinSize + 1*deltaBinSize)
+                        if nLarge3 > 1 or nLarge2 > 10 or nLarge1 > 200:
+                            adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                         baseBinSize + 2*deltaBinSize)
+                            # adaptBackgroundBinSize = max(384, adaptBackgroundBinSize)
+                        if nLarge3 > 4 or nLarge2 > 20 or nLarge1 > 300:
+                            adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                         baseBinSize + 3*deltaBinSize)
+                            # adaptBackgroundBinSize = max(512, adaptBackgroundBinSize)
+                        if nLarge3 > 5 or nLarge2 > 15 or nLarge1 > 60 or nLarge0 > 600:
+                            adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                         baseBinSize + 4*deltaBinSize)
+                            # adaptBackgroundBinSize = max(640, adaptBackgroundBinSize)
+                        if nLarge4 > 0:
+                            adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                         baseBinSize + 6*deltaBinSize)
+                            maxPeaksMax = int(1.3*maxPeaksMax)
+                            self.log.warning(
+                                "Considering this an extreme case. Adjusting maxPeaksMax "
+                                "[to %d].", maxPeaksMax)
+                    if adaptBackgroundBinSize > 0:
+                        self.log.warning("Lots of large area footprints. Adjusting background "
+                                         "reestimation binSize from %d to %d.",
+                                         self.config.background.binSize, adaptBackgroundBinSize)
+                    if nIterFinalize == 0:
+                        maxFractionalArea = 0.2
                     for fp in results.positive.getFootprints():
                         peaks = fp.peaks
                         nPeaksTot += len(peaks)
                         nPeaksMax = max(len(peaks), nPeaksMax)
-                    self.log.warning("positive: nPeaksMax = %d [must be (%d, %d)]; nPeaksTot = %d",
-                                     nPeaksMax, minPeaksMax, maxPeaksMax, nPeaksTot)
+                        fractionOfTotalArea = fp.getArea()/exposure.getBBox().getArea()
+                        if nIterFinalize == 0:
+                            if 0.5*nPeaksMax > maxPeaksMax:
+                                if fractionOfTotalArea >= 0.6:
+                                    adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                                 baseBinSize + 18*deltaBinSize)
+                                    maxPeaksMax = max(maxPeaksMax, 0.65*nPeaksMax)
+                                if fractionOfTotalArea < 0.6 and fractionOfTotalArea >= 0.4:
+                                    adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                                 baseBinSize + 14*deltaBinSize)
+                                if fractionOfTotalArea < 0.4 and fractionOfTotalArea >= 0.3:
+                                    adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                                 baseBinSize + 8*deltaBinSize)
+                                    # adaptBackgroundBinSize = 500
+                                    maxPeaksMax = max(maxPeaksMax, 0.45*nPeaksMax)
+                                if fractionOfTotalArea < 0.3:
+                                    adaptBackgroundBinSize = max(adaptBackgroundBinSize,
+                                                                 baseBinSize + 4*deltaBinSize)
+                                    # adaptBackgroundBinSize = 300
+                                    maxPeaksMax = max(maxPeaksMax, 0.2*nPeaksMax)
+                                self.log.warning(
+                                    "Considering this an extreme case %s; "
+                                    "area = %.1f  [fraction of total area = %.3f]. "
+                                    "Adjusting maxPeaksMax [from %d to %d] and "
+                                    "adaptBackgroundBinSize [from %d to %d].",
+                                    fp, fp.getArea(), fp.getArea()/exposure.getBBox().getArea(),
+                                    self.config.maxPeaksMax, maxPeaksMax,
+                                    self.config.background.binSize, adaptBackgroundBinSize)
                     if nIterFinalize > 0 and nIterFinalize < 5 and nPeaksMax < minPeaksMax:
                         # The factor increase overshot, decrease it a tad
                         inFinalize = True
@@ -612,6 +692,8 @@ class DynamicDetectionTask(SourceDetectionTask):
                         self.log.warning("positive: nPeaksMax = %d [must be (%d, %d)]. "
                                          "Decreasing threshold factor to %.2f and re-running,",
                                          nPeaksMax, minPeaksMax, maxPeaksMax, factor)
+                    else:
+                        self.log.warning("positive: nPeaksMax = %d; nPeaksTot = %d", nPeaksMax, nPeaksTot)
 
                     if nPeaksMax > maxPeaksMax:
                         if nPeaksMax > 3*maxPeaksMax:
@@ -644,8 +726,126 @@ class DynamicDetectionTask(SourceDetectionTask):
 
             self.clearUnwantedResults(maskedImage.mask, results)
 
+        maskBit = exposure.mask.getPlaneBitMask("DETECTED")
+        nPixMasked = np.sum(np.bitwise_and(exposure.mask.array, maskBit))/maskBit
+        self.log.warning("nPixMasked DETECTED 1: %d", nPixMasked)
+        if 1:  # not self.config.doExtraMaskingForBackground
+            # Measure a detection maks to faint levels without applying the tempWide
+            # background subtraction.  This will be OR-ed with the final catalog detection
+            # mask for the final background reestimation step in order to avoid severe
+            # oversubtraction.
+            inExtraMask = True
+            maxIterExtraMask = 8
+            for nIterExtraMask in range(maxIterExtraMask):
+                tmpExp = exposure.clone()
+                psf = self.getPsf(tmpExp, sigma=sigma)
+                tmpConvolveResultsTemp = self.convolveImage(tmpExp.maskedImage, psf, doSmooth=doSmooth)
+                tmpMiddle = tmpConvolveResultsTemp.middle
+                tmpSigma = tmpConvolveResultsTemp.sigma
+                # if 0:  # not self.config.doThresholdScaling:
+                if nIterExtraMask == 0:
+                    tmpWidePosFactor = 0.8  # 1.0
+                    tmpWideNegFactor = 20.0
+                tmpPrelim = self.applyThreshold(
+                    tmpMiddle, tmpExp.maskedImage.getBBox(),
+                    factor=tmpWidePosFactor, factorNeg=tmpWideNegFactor
+                )
+                self.finalizeFootprints(
+                    tmpExp.maskedImage.mask, tmpPrelim, tmpSigma,
+                    factor=tmpWidePosFactor, factorNeg=tmpWideNegFactor
+                )
+                tmpFaintMask = tmpExp.mask
+
+                # Check that not too many pixels got masked.
+                badPixelMask = lsst.afw.image.Mask.getPlaneBitMask(["NO_DATA", "BAD"])
+
+                nOrigGoodPix = np.sum(tmpExp.maskedImage.mask.array & badPixelMask == 0)
+                posPixelMask = lsst.afw.image.Mask.getPlaneBitMask(["DETECTED"])
+
+                nOrigPixDetPos = np.sum((exposure.maskedImage.mask.array & posPixelMask != 0)
+                                       & (exposure.maskedImage.mask.array & badPixelMask == 0))
+                self.log.info("Number (%) of catalog DETECTED pix: {} ({:.1f}%)".
+                              format(nOrigPixDetPos, 100*nOrigPixDetPos/nOrigGoodPix))
+                nTmpGoodPix = np.sum(tmpExp.maskedImage.mask.array & badPixelMask == 0)
+                nTmpPixDetPos = np.sum((tmpExp.maskedImage.mask.array & posPixelMask != 0)
+                                       & (tmpExp.maskedImage.mask.array & badPixelMask == 0))
+                self.log.info("Number (%) of extra DETECTED pix: {} ({:.1f}%)".
+                              format(nTmpPixDetPos, 100*nTmpPixDetPos/nTmpGoodPix))
+                if nTmpPixDetPos/nTmpGoodPix > 0.95:
+                    tmpWidePosFactor *= 1.4
+                    tmpWideNegFactor *= 1.4
+                    self.log.warning("Total fraction of detected pixels (%.2f) greater than max "
+                                     "allowed (%.2f).  Increasing threshold to %.2f (+ve); %.2f (-ve) "
+                                     "and rerunning.",
+                                     (nTmpPixDetPos + nTmpPixDetNeg)/nTmpGoodPix, 0.9, tmpWidePosFactor,
+                                     tmpWideNegFactor)
+                else:
+                    self.log.warning("Exiting extra mask loop at iteration: %d", nIterExtraMask)
+                    break
+
         if self.config.reEstimateBackground:
-            self.reEstimateBackground(maskedImage, results.background)
+            tmpMaskedImage = maskedImage.clone()
+            tmpMaskedImage.mask.array |= tmpFaintMask.array
+            adaptBackgroundBinSize = max(adaptBackgroundBinSize, self.config.background.binSize)
+            if 1:  # adaptBackgroundBinSize > 0:
+                inAdaptBackground = True
+                while inAdaptBackground:
+                    if adaptBackgroundBinSize != self.config.background.binSize:
+                        self.log.warning("Adjusting background reestimation binSize from %d to %d",
+                                         self.config.background.binSize, adaptBackgroundBinSize)
+                    adaptiveReEstimateBackgroundConfig = SubtractBackgroundConfig()
+                    adaptiveReEstimateBackgroundConfig.ignoredPixelMask = [
+                        "BAD", "EDGE", "DETECTED", "DETECTED_NEGATIVE", "NO_DATA", "SAT"
+                    ]
+                    adaptiveReEstimateBackgroundConfig.binSize = adaptBackgroundBinSize
+                    adaptiveReEstimateBackgroundConfig.useApprox = False
+                    adaptiveReEstimateBackgroundTask = SubtractBackgroundTask(
+                        config=adaptiveReEstimateBackgroundConfig
+                    )
+                    noDatMaskBit = tmpMaskedImage.mask.getPlaneBitMask(["NO_DATA"])
+                    noDataMask = tmpMaskedImage.mask.array & maskBit != 0
+
+                    tmpBg = adaptiveReEstimateBackgroundTask.fitBackground(tmpMaskedImage)
+                    tmpBgMedian = np.nanmedian(tmpBg.getImageF().array[~noDataMask])
+                    imageArea = np.sqrt(tmpMaskedImage.getBBox().getArea())
+                    percentile = 99
+                    tmpBgPercentile99 = np.percentile(tmpBg.getImageF().array[~noDataMask], percentile)
+                    self.log.warning("%d percentile bg = %.2f (median = %.2f) for binSize = %d",
+                                     percentile, tmpBgPercentile99, tmpBgMedian, adaptBackgroundBinSize)
+                    percentile = 1
+                    tmpBgPercentile1 = np.percentile(tmpBg.getImageF().array[~noDataMask], percentile)
+                    self.log.warning("%d percentile bg = %.2f for binSize = %d",
+                                     percentile, tmpBgPercentile1, adaptBackgroundBinSize)
+                    self.log.warning("99/1 percentile range: %.2f",
+                                     tmpBgPercentile99/ tmpBgPercentile1)
+                    self.log.warning("abs(tmpBg99/tmpBg1) > 2.0: %s",
+                                     abs(tmpBgPercentile99/tmpBgPercentile1) > 2.0)
+                    if (tmpBgPercentile99 > 10.0  # and tmpBgPercentile1 > -30.0
+                        and abs(tmpBgPercentile99/tmpBgPercentile1) > 2.0):
+                        adaptBackgroundBinSize += deltaBinSize
+                        if tmpBgPercentile99 > 20.0 and adaptBackgroundBinSize**2.0 < 0.5*imageArea:
+                            # adaptBackgroundBinSize += self.config.background.binSize
+                            adaptBackgroundBinSize += deltaBinSize  # self.config.background.binSize
+                    else:
+                        inAdaptBackground = False
+                        bg = tmpBg
+                    if adaptBackgroundBinSize >= imageArea:
+                        inAdaptBackground = False
+                        bg = tmpBg
+
+                self.log.info("Resubtracting the background after object detection (median background "
+                              "value = %.2f)", np.median(bg.getImageF().array[~noDataMask]))
+                maskedImage -= bg.getImageF(adaptiveReEstimateBackgroundConfig.algorithm,
+                                            adaptiveReEstimateBackgroundConfig.undersampleStyle)
+
+                actrl = bg.getBackgroundControl().getApproximateControl()
+                results.background.append((bg, getattr(lsst.afw.math.Interpolate,
+                                                       adaptiveReEstimateBackgroundConfig.algorithm),
+                                    bg.getAsUsedUndersampleStyle(), actrl.getStyle(), actrl.getOrderX(),
+                                    actrl.getOrderY(), actrl.getWeighting()))
+            else:
+                self.reEstimateBackground(maskedImage, results.background)
+            # maskedImage.mask = maskOrig
 
         self.display(exposure, results, middle)
 
