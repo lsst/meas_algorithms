@@ -26,8 +26,6 @@
  * @file
  *
  * @brief Detect cosmic rays in a MaskedImage
- *
- * @ingroup detection
  */
 #include <stdexcept>
 #include <algorithm>

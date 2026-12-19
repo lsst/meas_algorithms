@@ -28,8 +28,6 @@
  * @file
  *
  * @brief Class used by SpatialCell for spatial PSF fittig
- *
- * @ingroup algorithms
  */
 #include <memory>
 #include <utility>

@@ -26,8 +26,6 @@
  * @brief Implementation of code to determine spatial model of PSF
  *
  * @file
- *
- * @ingroup algorithms
  */
 
 #include "lsst/afw.h"

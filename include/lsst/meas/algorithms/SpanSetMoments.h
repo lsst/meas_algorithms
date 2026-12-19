@@ -89,10 +89,10 @@ struct SpanSetMoments {
      * @param[in] masked_image   Image to measure.
      * @param[in] bad_bitmask    Mask of bad pixels to remove from `spans`
      *                           before computing the moments.
-     * @param[in] bad_pixel_mask_fraction     Maximum fraction of the pixels
+     * @param[in] bad_pixel_max_fraction      Maximum fraction of the pixels
      *                                        in `spans` that can be bad
      *                                        before giving up.
-     * @param[in] bad_pixel_exlusion_radius   Radius around the estimated
+     * @param[in] bad_pixel_exclusion_radius  Radius around the estimated
      *                                        center where the present of a
      *                                        bad pixels will cause the
      *                                        algorithm to give up.

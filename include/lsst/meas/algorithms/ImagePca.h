@@ -28,8 +28,6 @@
  * @file
  *
  * @brief Class for doing PCA on PSF stars.
- *
- * @ingroup algorithms
  */
 #include <memory>
 #include <utility>

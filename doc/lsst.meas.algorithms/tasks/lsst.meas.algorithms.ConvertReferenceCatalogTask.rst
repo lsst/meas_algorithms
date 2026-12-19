@@ -11,7 +11,7 @@ ConvertReferenceCatalogTask
 Processing summary
 ==================
 
-``ConvertReferenceCatalogTask`` uses Python `multiprocessing` to ingest multiple files in parallel, configured by :lsst-config-field:`~lsst.meas.algorithms.convertReferenceCatalog.IngestIndexedReferenceConfig.n_processes`.
+``ConvertReferenceCatalogTask`` uses Python `multiprocessing` to ingest multiple files in parallel, configured by :lsst-config-field:`~lsst.meas.algorithms.convertReferenceCatalog.ConvertReferenceCatalogConfig.n_processes`.
 Once it has generated the necessary multiprocessing file locks (one per output file: ~130,000 files for HTM ``depth=7``), it performs the following steps for each input file:
 
 #. Reads the file using the configured :lsst-config-field:`~lsst.meas.algorithms.convertReferenceCatalog.ConvertReferenceCatalogConfig.file_reader` subtask (default: :lsst-task:`~lsst.meas.algorithms.readTextCatalogTask.ReadTextCatalogTask`).

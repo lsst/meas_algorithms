@@ -26,8 +26,6 @@
  * @file
  *
  * @brief Interpolate over CCD defects
- *
- * @ingroup detection
  */
 #include <stdexcept>
 #include <algorithm>
