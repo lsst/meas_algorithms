@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from typing import cast
 
 import numpy as np
+from astropy.stats import gaussian_sigma_to_fwhm
 from astropy.table import Table
 from numpy.lib import recfunctions as rfn
 
@@ -40,12 +41,12 @@ import lsst.pipe.base as pipeBase
 import lsst.scarlet.lite as scl
 from lsst.utils.timer import timeMethod
 
-from .detection import SourceDetectionConfig, SourceDetectionTask
+from .detection import PsfGenerationError, SourceDetectionConfig, SourceDetectionTask
 
 
 # Conversion from Gaussian sigma to full width at half maximum.
 # This is also the default minimum FWHM when the exposure has no usable PSF.
-SIGMA_TO_FWHM = 2.0*np.sqrt(2.0*np.log(2.0))
+SIGMA_TO_FWHM = gaussian_sigma_to_fwhm
 
 # The scarlet lite name for each threshold type, so that the peaks and the
 # footprints are standardized by the same noise.
@@ -55,9 +56,9 @@ VARIANCE_MODE = {"pixel_stdev": "pixel", "stdev": "median"}
 class MultiResolutionDetectionConfig(SourceDetectionConfig):
     """Configuration parameters for the MultiResolutionDetectionTask.
     """
-    peakFilter = pexConfig.ChoiceField(
+    peakFilter = pexConfig.ChoiceField[str](
         doc="The compensated filter that peaks are detected in.",
-        dtype=str, default="starlet",
+        default="starlet",
         allowed={
             "starlet": "The starlet scales from firstScale up to starletScales, so that sources are "
                        "detected at several resolutions.",
@@ -69,45 +70,45 @@ class MultiResolutionDetectionConfig(SourceDetectionConfig):
                     "between neighboring sources; starletScales is ignored.",
         },
     )
-    starletScales = pexConfig.Field(
+    starletScales = pexConfig.Field[int](
         doc="The maximum number of starlet scales to use in the multi-resolution detection.",
-        dtype=int, default=3,
+        default=3,
     )
-    firstScale = pexConfig.Field(
+    firstScale = pexConfig.Field[int](
         doc="The first starlet scale to use in the multi-resolution detection.",
-        dtype=int, default=1,
+        default=1,
     )
-    generation = pexConfig.Field(
+    generation = pexConfig.Field[int](
         doc="The generation of the starlet transform to use (1 or 2).",
-        dtype=int, default=2,
+        default=2,
     )
-    peakThreshold = pexConfig.Field(
+    peakThreshold = pexConfig.Field[float](
         doc="Threshold for detecting peaks within footprints, in sigma.",
-        dtype=float, default=5.0,
+        default=5.0,
     )
-    filterThreshold = pexConfig.Field(
+    filterThreshold = pexConfig.Field[float](
         doc="Threshold for the starlet coefficient footprints that peaks are detected on, in sigma.",
-        dtype=float, default=2.0,
+        default=2.0,
     )
-    saddleThreshold = pexConfig.Field(
+    saddleThreshold = pexConfig.Field[float](
         doc="Minimum prominence of a peak above the saddle to a brighter peak, in sigma.",
-        dtype=float, default=3.0,
+        default=3.0,
     )
-    badPixelDilation = pexConfig.Field(
+    badPixelDilation = pexConfig.Field[float](
         doc="Base radius in pixels by which the excludeMaskPlanes mask is grown before it suppresses "
             "peaks. Starlet ringing seeds false peaks in a halo around a bad region, so the "
             "suppression reaches beyond the flagged pixels. The kernel doubles in width with each "
             "starlet scale, so the radius applied at a scale grows with it. The current value is "
             "calibrated to DP2. Grow this only if false peaks persist around bright sources.",
-        dtype=float, default=3.0,
+        default=3.0,
     )
-    structureThreshold = pexConfig.Field(
+    structureThreshold = pexConfig.Field[float](
         doc="Threshold in sigma that connects the chi^2 coadd of the first starlet scale into "
             "structures. The peaks that share a structure, e.g. the arms and star forming regions "
             "of a galaxy, get a common structure_id in the peak table and its number of peaks in "
             "structure_peaks. Structures of two peaks are mostly blended stars, structures of three "
             "or more mostly shredded galaxies.",
-        dtype=float, default=1.0,
+        default=1.0,
     )
 
     def setDefaults(self) -> None:
@@ -143,7 +144,7 @@ class MultiResolutionDetectionConfig(SourceDetectionConfig):
                     getattr(self.__class__, name), self,
                     f"{name} must be False for MultiResolutionDetectionTask"
                 )
-        if self.thresholdType not in ("pixel_stdev", "stdev"):
+        if self.thresholdType not in VARIANCE_MODE:
             raise pexConfig.FieldValidationError(
                 self.__class__.thresholdType, self,
                 "thresholdType must be 'pixel_stdev' or 'stdev' for MultiResolutionDetectionTask: "
@@ -177,13 +178,17 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
     across bands and scales to produce a final catalog of detected sources.
 
     The footprints come from the image itself rather than from the starlet
-    coefficients. Footprints built off of the compensated filter intentionally
-    remove signal from lower scales, so the footprints do not capture the
-    full extent of the source. Instead every band is correlated with its own
+    coefficients. To create them, every band is correlated with its own
     PSF, the bands are coadded into a chi^2 detection image in units of sigma,
     and that image is thresholded as in the base task.
     Each peak is then inserted into the footprint that contains it, and
-    footprints with no peak are dropped.
+    footprints with no peak are dropped. We use this procedure instead of
+    using the footprints built off of the compensated filter intentionally, as
+    they remove signal from lower scales, so the footprints do not capture the
+    full extent of the source. Instead
+
+    The algorithm, and a comparison with `DynamicDetectionTask`, is described
+    in DMTN-360 [3]_.
 
     References
     ----------
@@ -193,6 +198,9 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
     Multicolor Detection of Faint Galaxies in the Hubble Deep Field",
     The Astronomical Journal, vol. 117, no. 1, pp. 68-74, 1999.
     doi:10.1086/300689.
+
+    .. [3] Moolekamp, F. E., "The New MultiBandDetectionTask", DMTN-360,
+    2026. https://dmtn-360.lsst.io
     """
     ConfigClass = MultiResolutionDetectionConfig
     _DefaultName = "multiResolutionDetection"
@@ -236,9 +244,12 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             modified in-place if ``reEstimateBackground=True``. One per band
             for a ``MultibandExposure``.
         backgroundToPhotometricRatio:
-            Image to convert photometric-flattened image to
-            background-flattened image if ``reEstimateBackground=True`` and
-            exposure has been photometric-flattened.
+            Image that a photometrically flattened single visit exposure is
+            multiplied by to make it background flattened. Only used, and then
+            required, if ``config.reEstimateBackground`` and
+            ``config.doApplyFlatBackgroundRatio`` are both `True`. The
+            exposure is multiplied by it while the background is fit and
+            divided by it again afterwards; the ratio image is not modified.
 
         Returns
         -------
@@ -252,7 +263,10 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         Raises
         ------
         ValueError
-            Raised if flags.negative is needed, but isn't in table's schema.
+            Raised in parent class if flags.negative is needed,
+            but isn't in table's schema.
+        PsfGenerationError
+            Raised if ``sigma`` is `None` and no band has a usable PSF.
 
         Notes
         -----
@@ -310,9 +324,14 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             Background that was already subtracted from the exposure; will be
             modified in-place if ``reEstimateBackground=True``.
         backgroundToPhotometricRatio:
-            Image to convert photometric-flattened image to
-            background-flattened image if ``reEstimateBackground=True`` and
-            exposure has been photometric-flattened.
+            Image that a photometrically flattened single visit exposure is
+            multiplied by to make it background flattened. Only used, and then
+            required, if ``config.reEstimateBackground`` and
+            ``config.doApplyFlatBackgroundRatio`` are both `True`. The
+            exposure is multiplied by it while the background is fit and
+            divided by it again afterwards; the ratio image is not modified.
+            A coadd has no such ratio, and the same image is applied to every
+            band of a ``MultibandExposure``.
         factor:
             Multiplier for the configured threshold for positive detection
             polarity.
@@ -324,23 +343,59 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         Returns
         -------
         results : `lsst.pipe.base.Struct`
-            See `_mergePeaksAndFootprints` for the contents. In addition
-            `finalizeFootprints` adds the ``numPos``, ``numPosPeaks``,
-            ``numNeg`` and ``numNegPeaks`` counts, and:
+            Everything that `SourceDetectionTask.detectFootprints` returns,
+            where the thresholds are those of the chi^2 detection image and,
+            for a ``MultibandExposure``, ``background`` is a `list` with one
+            `lsst.afw.math.BackgroundList` per band. In addition:
 
+            ``peaks``
+                The final detections, one row per source; see
+                `_mergePeaksAndFootprints` for the columns.
+                (`astropy.table.Table`)
+            ``candidates``
+                The peak candidates, before grouping. (`astropy.table.Table`)
+            ``positions``
+                The unique candidate positions. (`astropy.table.Table`)
+            ``pairs``
+                The pairs of positions within the largest link radius.
+                (`astropy.table.Table`)
+            ``components``
+                The connected components of the position graph.
+                (`astropy.table.Table`)
+            ``significanceMap``
+                The map the peaks were found in, for the positive detection
+                (or the negative detection if only negative was run), with
+                shape ``(n_templates, n_bands + 1, Ny, Nx)`` and in units of
+                sigma. The first ``n_bands`` planes are ``detectionImage``
+                divided by ``sigma``, and the last is their chi^2 coadd.
+                (`numpy.ndarray` or `None`)
             ``detectionImage``
                 The filtered planes the peaks were detected in, with shape
                 ``(n_templates, n_bands, Ny, Nx)``. (`numpy.ndarray`)
             ``sigma``
                 The noise of ``detectionImage``, shaped to broadcast against
                 it. (`numpy.ndarray`)
+
+        Raises
+        ------
+        PsfGenerationError
+            Raised if ``sigma`` is `None` and no band has a usable PSF.
+
+        Notes
+        -----
+        A coadd at the edge of the survey can have too few overlapping inputs
+        in a band to build its PSF. If ``sigma`` is `None`, the bands with no
+        usable PSF are left out of the detection, so ``detectionImage`` and
+        ``significanceMap`` only have the remaining bands. The DETECTED mask
+        planes and the background are still updated in every band.
         """
         isMultiband = hasattr(exposure, "bands")
         x0, y0 = exposure.getBBox().getMin()
 
         # The masked images are views, so setting their mask planes sets them
         # on the caller's exposure. Everything that modifies pixels below works
-        # on a copy instead.
+        # on a copy instead, with the exception of background re-estimation,
+        # which is intended to modify the pixels.
         if isMultiband:
             singles = list(cast(afwImage.MultibandExposure, exposure).singles)
         else:
@@ -352,6 +407,19 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
                 self.clearMask(maskedImage.getMask())
 
         psfs = self._getDetectionPsfs(singles, sigma)
+        detectionBands = [i for i, psf in enumerate(psfs) if psf is not None]
+        if not detectionBands:
+            raise PsfGenerationError("Unable to determine PSF to use for detection: no sigma provided")
+        isSubset = len(detectionBands) < len(singles)
+        if isSubset:
+            # Only a MultibandExposure can keep some of its bands.
+            bands = cast(afwImage.MultibandExposure, exposure).bands
+            self.log.warning(
+                "Bands %s have no usable PSF and are not used for detection; detecting on %s.",
+                [band for band, psf in zip(bands, psfs) if psf is None],
+                [bands[i] for i in detectionBands],
+            )
+            psfs = [psfs[i] for i in detectionBands]
         bandSigma = [psf.computeShape(psf.getAveragePosition()).getDeterminantRadius() for psf in psfs]
         fwhm = [s*SIGMA_TO_FWHM for s in bandSigma]
         # The widest band sets the growth radius, which is the most
@@ -363,9 +431,15 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         # once. Only the image is copied, since it is the only plane the peak
         # detection modifies.
         if isMultiband:
-            images = exposure.image.array.copy()
-            variance = exposure.variance.array
-            masks = exposure.mask.array
+            if isSubset:
+                # Indexing with a list copies.
+                images = exposure.image.array[detectionBands]
+                variance = exposure.variance.array[detectionBands]
+                masks = exposure.mask.array[detectionBands]
+            else:
+                images = exposure.image.array.copy()
+                variance = exposure.variance.array
+                masks = exposure.mask.array
         else:
             images = exposure.image.array[None].copy()
             variance = exposure.variance.array[None]
@@ -390,12 +464,26 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             positive = self._detectPeaks(filtered, (y0, x0), fwhm, badPixels)
         if self.config.thresholdPolarity in ("negative", "both"):
             negative = self._detectPeaks(filtered, (y0, x0), fwhm, badPixels, negate=True)
+        if positive is not None and "SAT" in self.config.excludeMaskPlanes:
+            # Suppressing the peaks near bad pixels removes a saturated star
+            # with no clean band, which the deblender needs a source for.
+            saturated = (masks & maskedImages[0].mask.getPlaneBitMask("SAT")) > 0
+            positive = scl.detect.add_saturated_peaks(
+                positive, saturated, badPixels, filtered.dilationRadius, (y0, x0)
+            )
 
         # Find footprints on the image itself, where extended sources keep the
         # flux that the starlet coefficients suppress.
         footprintResults = self._detectChi2Footprints(
-            maskedImages, psfs, doSmooth, factor, factorNeg, background
+            [maskedImages[i] for i in detectionBands], psfs, doSmooth, factor, factorNeg
         )
+        # The backgrounds stay one per band of the exposure, including the
+        # bands that were left out of the detection.
+        if background is None:
+            background = [afwMath.BackgroundList() for _ in maskedImages]
+        elif isinstance(background, afwMath.BackgroundList):
+            background = [background]
+        footprintResults.background = background
 
         results = self._mergePeaksAndFootprints(exposure, footprintResults, positive, negative)
         results.detectionImage = filtered.image
@@ -433,7 +521,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         self,
         singles: list[afwImage.Exposure],
         sigma: float | None,
-    ) -> list[afwDet.GaussianPsf]:
+    ) -> list[afwDet.GaussianPsf | None]:
         """Build the Gaussian PSF to convolve each band with.
 
         Parameters
@@ -447,7 +535,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         Returns
         -------
         psfs:
-            One PSF per band, in band order.
+            One PSF per band, in band order, with `None` for a band that has
+            no PSF, or whose PSF has no finite width, when ``sigma`` is `None`.
 
         Notes
         -----
@@ -463,7 +552,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
                 if psf is not None:
                     bandSigma = psf.computeShape(psf.getAveragePosition()).getDeterminantRadius()
                 if bandSigma is None or not np.isfinite(bandSigma):
-                    bandSigma = 1.0
+                    psfs.append(None)
+                    continue
                 # A Gaussian narrower than a pixel is not representable on the
                 # pixel grid.
                 bandSigma = max(bandSigma, 1.0)
@@ -607,6 +697,25 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             structure_thresh=self.config.structureThreshold,
         )
 
+    def removeBadPixels(self, middle: afwImage.MaskedImage) -> None:
+        """Set the flagged pixels of a convolved band to zero, except for the
+        saturated ones.
+
+        Parameters
+        ----------
+        middle:
+            The convolved masked image of a single band, modified in place.
+
+        Notes
+        -----
+        Convolution spreads the mask, so zeroing the saturated pixels would
+        cut a hole in the footprint of a star that is wider than its
+        saturated core, and its peak would fall outside of every footprint.
+        """
+        planes = [plane for plane in self.config.excludeMaskPlanes if plane != "SAT"]
+        badPixels = (middle.mask.array & middle.mask.getPlaneBitMask(planes)) > 0
+        middle.image.array[badPixels] = 0
+
     def _bandNoise(self, convolvedImage: afwImage.MaskedImage) -> np.ndarray | float:
         """Measure the noise of one convolved band.
 
@@ -645,7 +754,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         -------
         standardized:
             The per-band planes, with shape ``(nBands, Ny, Nx)``, each in
-            units of its own noise.
+            units of its own noise. A pixel whose noise is zero or NaN is set
+            to zero, so that it adds nothing to the coadd.
         """
         standardized = np.zeros((len(convolvedImages),) + convolvedImages[0].image.array.shape,
                                 dtype=np.float32)
@@ -680,17 +790,55 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
 
         Notes
         -----
-        The variance plane of the coadd is left empty. Clipping the per-band
-        planes at zero means the chi^2 coadd has no meaningful per-pixel
-        variance; only the upper tail is calibrated, which is what
-        `build_chi2_significance` maps to sigma and is all that a positive
-        threshold uses.
+        `lsst.scarlet.lite.detect.build_chi2_significance` clips the per-band
+        planes at zero before it adds them and maps the result to sigma. Only
+        the upper tail of the coadd is calibrated, which is all that a
+        positive threshold uses.
+
+        The coadd is a significance, not a flux, so it has no variance and
+        that plane is left empty. It is a `~lsst.afw.image.MaskedImage` to
+        match the ``middle`` of the base task, which `makeThreshold` and
+        `_insertPeaks` receive, and to carry the mask that `_fillSaturated`
+        reads.
         """
         chi2Image = afwImage.MaskedImageF(convolvedImages[0].getBBox())
         for convolvedImage in convolvedImages:
             chi2Image.mask.array |= convolvedImage.mask.array
         chi2Image.image.array[:] = scl.detect.build_chi2_significance(standardized)
         return chi2Image
+
+    def _fillSaturated(
+        self,
+        chi2Image: afwImage.MaskedImage,
+        convolvedImages: list[afwImage.MaskedImage],
+        threshold: float,
+    ) -> None:
+        """Raise the saturated regions of a chi^2 image above the threshold.
+
+        Parameters
+        ----------
+        chi2Image:
+            The chi^2 coadd, modified in place.
+        convolvedImages:
+            The convolved masked images the coadd was built from.
+        threshold:
+            The detection threshold, in the units of ``chi2Image``.
+
+        Notes
+        -----
+        A saturated core with no data has no flux in the coadd, but the peak
+        that `lsst.scarlet.lite.detect.add_saturated_peaks` places there
+        needs a footprint. The pixels are selected like the regions of that
+        function: every band is unusable and at least one is saturated.
+        """
+        if "SAT" not in self.config.excludeMaskPlanes:
+            return
+        mask = chi2Image.mask
+        excluded = mask.getPlaneBitMask(self.config.excludeMaskPlanes)
+        unusable = np.all([(image.mask.array & excluded) > 0 for image in convolvedImages], axis=0)
+        saturated = (mask.array & mask.getPlaneBitMask("SAT")) > 0
+        fill = saturated & unusable & ~(chi2Image.image.array > threshold)
+        chi2Image.image.array[fill] = np.nextafter(np.float32(threshold), np.float32(np.inf))
 
     def makeThreshold(
         self,
@@ -769,8 +917,12 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             ``factorNeg``
                 Multiplication factor applied to the configured threshold
                 for negative detection polarity. (`float`)
+            ``positiveThreshold``
+                Threshold used for positive detection polarity.
+                (`lsst.afw.detection.Threshold` or `None`)
             ``negativeThreshold``
-                Threshold used for negative detection polarity. (`float`)
+                Threshold used for negative detection polarity.
+                (`lsst.afw.detection.Threshold` or `None`)
             ``positiveImage``
                 Coadded image used for positive detection polarity.
                 (`lsst.afw.image.MaskedImage` or `None`)
@@ -813,6 +965,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
                 np.negative(standardized, out=standardized)
             image = self._assembleChi2Image(convolvedImages, standardized)
             threshold = self.makeThreshold(image, "positive", factor=polarityFactor)
+            if polarity == "positive":
+                self._fillSaturated(image, convolvedImages, threshold.getValue())
             footprints = afwDet.FootprintSet(image, threshold, maskName, self.config.minPixels)
             footprints.setRegion(bbox)
             setattr(results, polarity, footprints)
@@ -827,7 +981,6 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         doSmooth: bool = True,
         factor: float = 1.0,
         factorNeg: float | None = None,
-        background: afwMath.BackgroundList | list[afwMath.BackgroundList] | None = None,
     ) -> pipeBase.Struct:
         r"""Convolve each band and threshold their chi^2 coadd.
 
@@ -843,19 +996,11 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             The multiplication factor applied to the positive threshold.
         factorNeg:
             The multiplication factor applied to the negative threshold.
-        background:
-            Background that was already subtracted from the exposure; will be
-            modified in-place if ``reEstimateBackground=True``. One per band,
-            or a single one for a single-band exposure.
 
         Returns
         -------
         results: `lsst.pipe.base.Struct`
-            What `applyThreshold` returns, plus:
-
-            ``background``
-                One `lsst.afw.math.BackgroundList` per band, to be filled by
-                `reEstimateBackground`. (`list`)
+            What `applyThreshold` returns.
         """
         bbox = maskedImages[0].getBBox()
         convolvedImages = []
@@ -873,14 +1018,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             convolvedImages = [middle.Factory(middle, common, afwImage.PARENT, False)
                                for middle in convolvedImages]
 
-        results = self.applyThreshold(convolvedImages, bbox, factor=factor, factorNeg=factorNeg)
-
-        if background is None:
-            background = [afwMath.BackgroundList() for _ in maskedImages]
-        elif isinstance(background, afwMath.BackgroundList):
-            background = [background]
-        results.background = background
-        return results
+        return self.applyThreshold(convolvedImages, bbox, factor=factor, factorNeg=factorNeg)
 
     def _mergePeaksAndFootprints(
         self,
@@ -920,6 +1058,12 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             ``factorNeg``
                 Multiplication factor applied to the negative threshold.
                 (`float`)
+            ``positiveThreshold``
+                Threshold applied to the chi^2 image of the positive polarity.
+                (`lsst.afw.detection.Threshold` or `None`)
+            ``negativeThreshold``
+                Threshold applied to the chi^2 image of the negated bands.
+                (`lsst.afw.detection.Threshold` or `None`)
             ``background``
                 One `lsst.afw.math.BackgroundList` per band, to be filled by
                 `reEstimateBackground`. (`list`)
@@ -930,6 +1074,9 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
                 footprint. The ``structure_id`` and ``structure_peaks``
                 columns label peaks that are likely pieces of a larger
                 structure; see `lsst.scarlet.lite.detect.find_structures`.
+                The ``saturated`` column flags the peaks that were added for
+                saturated stars with no clean band; see
+                `lsst.scarlet.lite.detect.add_saturated_peaks`.
                 (`astropy.table.Table`)
             ``candidates``
                 The peak candidates, before grouping, with a ``polarity``
@@ -944,8 +1091,11 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
                 The connected components of the position graph, with a
                 ``polarity`` column. (`astropy.table.Table`)
             ``significanceMap``
-                The per-template significance map of the positive detection
-                (or the negative detection if only negative was run).
+                The map the peaks were found in, for the positive detection
+                (or the negative detection if only negative was run), with
+                shape ``(n_templates, n_bands + 1, Ny, Nx)`` and in units of
+                sigma. The first ``n_bands`` planes are ``detectionImage``
+                divided by ``sigma``, and the last is their chi^2 coadd.
                 (`numpy.ndarray` or `None`)
         """
         bbox = exposure.getBBox()
@@ -960,6 +1110,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             negative=negativeFootprints,
             factor=footprintResults.factor,
             factorNeg=footprintResults.factorNeg,
+            positiveThreshold=footprintResults.positiveThreshold,
+            negativeThreshold=footprintResults.negativeThreshold,
             background=footprintResults.background,
             peaks=self._joinPolarities(positive, negative, "peaks"),
             candidates=self._joinPolarities(positive, negative, "candidates"),
@@ -1065,6 +1217,10 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             kept[-1].addPeak(int(peaks["x"][index]), int(peaks["y"][index]), float(peakValue[index]))
         peaks["footprint"] = footprintOf
 
+        nMissed = int(np.sum(peaks["saturated"] & (footprintOf < 0)))
+        if nMissed > 0:
+            self.log.warning("%d saturated peaks are outside of every footprint", nMissed)
+
         merged.setFootprints(kept)
         self.log.info("Merged %d of %d peaks into %d of %d chi^2 footprints",
                       int(np.sum(footprintOf >= 0)), len(peaks), len(kept), len(footprints))
@@ -1094,8 +1250,12 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             The concatenated rows as an `astropy.table.Table` with an added
             ``polarity`` column (``1`` for positive, ``-1`` for negative), and
             the detection settings in its ``meta``. Row indices such as
-            ``candidates["position"]`` count within a polarity. The table is
-            empty if neither result is set.
+            ``candidates["position"]`` count within a polarity.
+
+        Raises
+        ------
+        ValueError
+            Raised if neither result is set.
         """
         arrays = []
         for result, polarity in ((positive, 1), (negative, -1)):
@@ -1107,7 +1267,9 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             )
             arrays.append(array)
         if not arrays:
-            return Table()
+            # A polarity that ran and found nothing still has its columns, so
+            # there is no table to build without either result.
+            raise ValueError(f"No detection result to build the {attr} table from")
         # Both polarities are detected with the same settings.
         primary = positive if positive is not None else negative
         if len(arrays) == 1:

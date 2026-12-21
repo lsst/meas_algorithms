@@ -132,7 +132,7 @@ class SourceDetectionConfig(pexConfig.Config):
     )
     doApplyFlatBackgroundRatio = pexConfig.Field(
         doc="Convert from a photometrically flat image to one suitable for background subtraction? "
-            "Only used if reEstimateBackground is True."
+            "Only used if reEstimateBackground is True. "
             "If True, then a backgroundToPhotometricRatio must be supplied to the task run method.",
         dtype=bool,
         default=False,
@@ -277,9 +277,12 @@ class SourceDetectionTask(pipeBase.Task):
             Background that was already subtracted from the exposure; will be
             modified in-place if ``reEstimateBackground=True``.
         backgroundToPhotometricRatio : `lsst.afw.image.Image`, optional
-            Image to convert photometric-flattened image to
-            background-flattened image if ``reEstimateBackground=True`` and
-            exposure has been photometric-flattened.
+            Image that a photometrically flattened single visit exposure is
+            multiplied by to make it background flattened. Only used, and then
+            required, if ``config.reEstimateBackground`` and
+            ``config.doApplyFlatBackgroundRatio`` are both `True`. The
+            exposure is multiplied by it while the background is fit and
+            divided by it again afterwards; the ratio image is not modified.
 
         Returns
         -------
@@ -313,7 +316,7 @@ class SourceDetectionTask(pipeBase.Task):
         ------
         ValueError
             Raised if flags.negative is needed, but isn't in table's schema.
-        lsst.pipe.base.TaskError
+        PsfGenerationError
             Raised if sigma=None, doSmooth=True and the exposure has no PSF.
 
         Notes
@@ -800,9 +803,12 @@ class SourceDetectionTask(pipeBase.Task):
             Background that was already subtracted from the exposure; will be
             modified in-place if ``reEstimateBackground=True``.
         backgroundToPhotometricRatio : `lsst.afw.image.Image`, optional
-            Image to convert photometric-flattened image to
-            background-flattened image if ``reEstimateBackground=True`` and
-            exposure has been photometric-flattened.
+            Image that a photometrically flattened single visit exposure is
+            multiplied by to make it background flattened. Only used, and then
+            required, if ``config.reEstimateBackground`` and
+            ``config.doApplyFlatBackgroundRatio`` are both `True`. The
+            exposure is multiplied by it while the background is fit and
+            divided by it again afterwards; the ratio image is not modified.
         factor : `float`, optional
             Multiplier for the configured threshold for positive detection
             polarity.
