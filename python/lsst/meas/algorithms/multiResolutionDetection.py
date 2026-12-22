@@ -28,8 +28,7 @@ from typing import cast
 
 import numpy as np
 from astropy.stats import gaussian_sigma_to_fwhm
-from astropy.table import Table
-from numpy.lib import recfunctions as rfn
+from astropy.table import Column, Table, vstack
 
 import lsst.afw.detection as afwDet
 import lsst.afw.image as afwImage
@@ -1232,7 +1231,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         negative: scl.detection.PeakDetectionResult | None,
         attr: str,
     ) -> Table:
-        """Join a structured-array product across detection polarities.
+        """Join a table product across detection polarities.
 
         Parameters
         ----------
@@ -1241,15 +1240,14 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         negative:
             The negative polarity detection result.
         attr:
-            The name of the structured-array attribute to join (``peaks``,
+            The name of the table attribute to join (``peaks``,
             ``candidates``, ``positions``, ``pairs`` or ``components``).
 
         Returns
         -------
         joined:
-            The concatenated rows as an `astropy.table.Table` with an added
-            ``polarity`` column (``1`` for positive, ``-1`` for negative), and
-            the detection settings in its ``meta``. Row indices such as
+            The concatenated rows with an added ``polarity`` column (``1``
+            for positive, ``-1`` for negative). Row indices such as
             ``candidates["position"]`` count within a polarity.
 
         Raises
@@ -1257,24 +1255,25 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         ValueError
             Raised if neither result is set.
         """
-        arrays = []
+        tables = []
         for result, polarity in ((positive, 1), (negative, -1)):
             if result is None:
                 continue
-            array = getattr(result, attr)
-            array = rfn.append_fields(
-                array, "polarity", np.full(len(array), polarity, dtype=np.int32), usemask=False
+            table = getattr(result, attr).copy()
+            table["polarity"] = Column(
+                np.full(len(table), polarity, dtype=np.int32),
+                description="1 for a positive detection, -1 for a negative detection",
             )
-            arrays.append(array)
-        if not arrays:
+            tables.append(table)
+        if not tables:
             # A polarity that ran and found nothing still has its columns, so
             # there is no table to build without either result.
             raise ValueError(f"No detection result to build the {attr} table from")
-        # Both polarities are detected with the same settings.
-        primary = positive if positive is not None else negative
-        if len(arrays) == 1:
-            return Table(arrays[0], meta=primary.metadata)
-        return Table(np.concatenate(arrays), meta=primary.metadata)
+        joined = vstack(tables)
+        # Both polarities are detected with the same settings. vstack merges
+        # metadata by concatenating its lists, so take one copy instead.
+        joined.meta = dict(tables[0].meta)
+        return joined
 
     def applyTempLocalBackground(self, exposure, middle, results):
         raise NotImplementedError("applyTempLocalBackground is not used in MultiResolutionDetectionTask")
