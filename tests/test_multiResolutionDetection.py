@@ -130,17 +130,17 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
         for footprint in footprints:
             self.assertTrue(exposure.getBBox().contains(footprint.getBBox()))
 
-        starlets, sigma = scl.detect.build_detection_starlets(
+        starlets, sigma = scl.detection.build_detection_starlets(
             exposure.image.array[None],
             exposure.variance.array[None],
             scales=config.starletScales,
             generation=config.generation,
         )
         scales = np.arange(config.firstScale, len(starlets) - 1)
-        starletResult = scl.detect.detect_peaks(
+        starletResult = scl.detection.detect_peaks(
             detection_image=starlets[scales],
             sigma=sigma[scales],
-            link_radius=scl.detect.starlet_link_radius(scales, self.starSigma*SIGMA_TO_FWHM),
+            link_radius=scl.detection.starlet_link_radius(scales, self.starSigma*SIGMA_TO_FWHM),
             origin=(exposure.getY0(), exposure.getX0()),
             min_separation=0,
             min_area=config.minPixels,
@@ -326,13 +326,13 @@ class MultiResolutionDetectionTaskTestCase(lsst.utils.tests.TestCase):
                     reEstimateBackground=False,
                 )
                 seen = []
-                original = getattr(multiResolutionDetection.scl.detect, builder)
+                original = getattr(multiResolutionDetection.scl.detection, builder)
 
                 def recording(*args, **kwargs):
                     seen.append(kwargs["variance_mode"])
                     return original(*args, **kwargs)
 
-                with unittest.mock.patch.object(multiResolutionDetection.scl.detect, builder, recording):
+                with unittest.mock.patch.object(multiResolutionDetection.scl.detection, builder, recording):
                     results = self._runTask(task, exposure.clone())
                 self.assertEqual(seen, [varianceMode])
                 self.assertEqual(results.sigma.ndim, 4)

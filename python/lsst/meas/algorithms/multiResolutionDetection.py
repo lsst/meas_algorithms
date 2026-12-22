@@ -468,7 +468,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             # Suppressing the peaks near bad pixels removes a saturated star
             # with no clean band, which the deblender needs a source for.
             saturated = (masks & maskedImages[0].mask.getPlaneBitMask("SAT")) > 0
-            positive = scl.detect.add_saturated_peaks(
+            positive = scl.detection.add_saturated_peaks(
                 positive, saturated, badPixels, filtered.dilationRadius, (y0, x0)
             )
 
@@ -608,7 +608,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             # A starlet scale does not depend on the coarser ones, so "both"
             # only transforms as far as the scale it uses.
             nScales = self.config.starletScales if peakFilter == "starlet" else firstScale + 1
-            starlets, sigma = scl.detect.build_detection_starlets(
+            starlets, sigma = scl.detection.build_detection_starlets(
                 images,
                 variance,
                 scales=nScales,
@@ -621,14 +621,14 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
             templates.append(pipeBase.Struct(
                 image=starlets[scales],
                 sigma=sigma[scales],
-                linkRadius=scl.detect.starlet_link_radius(scales, bandFwhm.max()),
-                kernelFwhm=scl.detect.starlet_kernel_fwhm(bandFwhm[None, :], scales[:, None]),
+                linkRadius=scl.detection.starlet_link_radius(scales, bandFwhm.max()),
+                kernelFwhm=scl.detection.starlet_kernel_fwhm(bandFwhm[None, :], scales[:, None]),
                 # The starlet kernel doubles in width with each scale, and
                 # its ringing with it.
                 dilationRadius=self.config.badPixelDilation*2.0**(scales - firstScale),
             ))
         if peakFilter in ("compensatedPsf", "both"):
-            image, sigma = scl.detect.build_compensated_gaussians(
+            image, sigma = scl.detection.build_compensated_gaussians(
                 images,
                 variance,
                 psf_sigma=bandFwhm/SIGMA_TO_FWHM,
@@ -656,7 +656,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         fwhm: list[float],
         badPixels: np.ndarray | None = None,
         negate: bool = False,
-    ) -> scl.detect.PeakDetectionResult:
+    ) -> scl.detection.PeakDetectionResult:
         """Run the scarlet lite peak detection on a filtered image.
 
         Parameters
@@ -680,7 +680,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         result:
             The detected peaks and the intermediate detection products.
         """
-        return scl.detect.detect_peaks(
+        return scl.detection.detect_peaks(
             detection_image=-filtered.image if negate else filtered.image,
             sigma=filtered.sigma,
             origin=origin,
@@ -790,7 +790,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
 
         Notes
         -----
-        `lsst.scarlet.lite.detect.build_chi2_significance` clips the per-band
+        `lsst.scarlet.lite.detection.build_chi2_significance` clips the per-band
         planes at zero before it adds them and maps the result to sigma. Only
         the upper tail of the coadd is calibrated, which is all that a
         positive threshold uses.
@@ -804,7 +804,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         chi2Image = afwImage.MaskedImageF(convolvedImages[0].getBBox())
         for convolvedImage in convolvedImages:
             chi2Image.mask.array |= convolvedImage.mask.array
-        chi2Image.image.array[:] = scl.detect.build_chi2_significance(standardized)
+        chi2Image.image.array[:] = scl.detection.build_chi2_significance(standardized)
         return chi2Image
 
     def _fillSaturated(
@@ -827,7 +827,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         Notes
         -----
         A saturated core with no data has no flux in the coadd, but the peak
-        that `lsst.scarlet.lite.detect.add_saturated_peaks` places there
+        that `lsst.scarlet.lite.detection.add_saturated_peaks` places there
         needs a footprint. The pixels are selected like the regions of that
         function: every band is unusable and at least one is saturated.
         """
@@ -1024,8 +1024,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
         self,
         exposure: afwImage.Exposure | afwImage.MultibandExposure,
         footprintResults: pipeBase.Struct,
-        positive: scl.detect.PeakDetectionResult | None = None,
-        negative: scl.detect.PeakDetectionResult | None = None,
+        positive: scl.detection.PeakDetectionResult | None = None,
+        negative: scl.detection.PeakDetectionResult | None = None,
     ) -> pipeBase.Struct:
         """Convert scarlet detection results into an afw detection Struct.
 
@@ -1073,10 +1073,10 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
                 peak was placed in, ``-1`` for a peak that fell outside every
                 footprint. The ``structure_id`` and ``structure_peaks``
                 columns label peaks that are likely pieces of a larger
-                structure; see `lsst.scarlet.lite.detect.find_structures`.
+                structure; see `lsst.scarlet.lite.detection.find_structures`.
                 The ``saturated`` column flags the peaks that were added for
                 saturated stars with no clean band; see
-                `lsst.scarlet.lite.detect.add_saturated_peaks`.
+                `lsst.scarlet.lite.detection.add_saturated_peaks`.
                 (`astropy.table.Table`)
             ``candidates``
                 The peak candidates, before grouping, with a ``polarity``
@@ -1125,7 +1125,7 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
 
     def _insertPeaks(
         self,
-        result: scl.detect.PeakDetectionResult | None,
+        result: scl.detection.PeakDetectionResult | None,
         footprintSet: afwDet.FootprintSet | None,
         detectionImage: afwImage.MaskedImage | None,
         bbox: geom.Box2I,
@@ -1228,8 +1228,8 @@ class MultiResolutionDetectionTask(SourceDetectionTask):
 
     @staticmethod
     def _joinPolarities(
-        positive: scl.detect.PeakDetectionResult | None,
-        negative: scl.detect.PeakDetectionResult | None,
+        positive: scl.detection.PeakDetectionResult | None,
+        negative: scl.detection.PeakDetectionResult | None,
         attr: str,
     ) -> Table:
         """Join a structured-array product across detection polarities.
