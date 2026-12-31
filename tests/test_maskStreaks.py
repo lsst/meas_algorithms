@@ -24,6 +24,7 @@ import numpy as np
 import warnings
 import scipy
 
+import lsst.geom
 import lsst.utils.tests
 import lsst.afw.image
 import lsst.afw.math
@@ -205,6 +206,27 @@ class TestMaskStreaks(lsst.utils.tests.TestCase):
         self.assertAlmostEqual(inputRho, result.lines[0].rho, places=2)
         self.assertAlmostEqual(inputTheta, result.lines[0].theta, places=2)
         self.assertAlmostEqual(inputSigma, result.lines[0].sigma, places=2)
+
+    def test_saturated_origin(self):
+        """Test that the area around saturated detections is ignored for any
+        image origin.
+        """
+        # A bright vertical band that is saturated in the middle.
+        exposure = self.exposure.clone()
+        exposure.image.array[50:450, 280:320] += 100
+        mask = exposure.mask
+        mask.array[50:450, 280:320] |= mask.getPlaneBitMask(self.detectedPlane)
+        mask.array[50:450, 298:302] |= mask.getPlaneBitMask("SAT")
+
+        config = MaskStreaksTask.ConfigClass()
+        config.saturatedDetectionsDilation = 60
+        task = MaskStreaksTask(config=config)
+        for origin in (lsst.geom.Point2I(0, 0), lsst.geom.Point2I(19900, 15900)):
+            with self.subTest(origin=origin):
+                exposure.setXY0(origin)
+                result = task.find(exposure.maskedImage)
+                self.assertEqual(task.edges.sum(), 0)
+                self.assertEqual(len(result.lines), 0)
 
 
 def setup_module(module):

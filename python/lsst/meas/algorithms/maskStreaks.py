@@ -701,7 +701,7 @@ class MaskStreaksTask(pipeBase.Task):
             satMask = mask.getPlaneBitMask("SAT")
             satMask = (mask.array & mask.getPlaneBitMask("SAT"))
             satDetMask = (satMask != 0) & (detectionMask != 0)
-            satDetIm = lsst.afw.image.Mask(satDetMask.astype(np.int32))
+            satDetIm = lsst.afw.image.Mask(satDetMask.astype(np.int32), xy0=mask.getXY0())
             satSpanSet = SpanSet.fromMask(satDetIm, 1).split()
             for sset in satSpanSet:
                 sset_dilated = sset.dilated(self.config.saturatedDetectionsDilation)
