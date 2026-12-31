@@ -256,6 +256,25 @@ class AccumulatorMeanStackTestCase(lsst.utils.tests.TestCase):
                                           afw_masked_image.image.array[good_pixels],
                                           decimal=5)
 
+    def test_unmasked_nan(self):
+        """Test that pixels that are not finite are left out, whether they are
+        masked or not.
+        """
+        stacker = AccumulatorMeanStack((4, 5), afwImage.Mask.getPlaneBitMask(["NO_DATA"]))
+        for value in (1.0, 2.0, 6.0):
+            masked_image = afwImage.MaskedImageF(5, 4)
+            masked_image.image.array[:] = value
+            masked_image.variance.array[:] = 1.0
+            if value == 6.0:
+                masked_image.image.array[1, 2] = np.nan
+            stacker.add_masked_image(masked_image)
+
+        stacked = afwImage.MaskedImageF(5, 4)
+        stacker.fill_stacked_masked_image(stacked)
+        expected = np.full((4, 5), 3.0)
+        expected[1, 2] = 1.5
+        testing.assert_array_almost_equal(stacked.image.array, expected, decimal=6)
+
 
 class TestMemory(lsst.utils.tests.MemoryTestCase):
     pass
