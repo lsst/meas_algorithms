@@ -308,9 +308,11 @@ class DetectorCurve(Curve):
     mode = 'DETECTOR'
 
     def __eq__(self, other):
+        if not isinstance(other, type(self)):
+            return NotImplemented
         return (self.compare_metadata(other)
                 and numpy.array_equal(self.wavelength, other.wavelength)
-                and numpy.array_equal(self.wavelength, other.wavelength))
+                and numpy.array_equal(self.efficiency, other.efficiency))
 
     @classmethod
     def fromTable(cls, table):
@@ -346,6 +348,7 @@ class AmpCurve(Curve):
 
     def __init__(self, amp_name_list, wavelength, efficiency, metadata):
         super().__init__(wavelength, efficiency, metadata)
+        amp_name_list = numpy.asarray(amp_name_list)
         amp_names = set(amp_name_list)
         self.data = {}
         for amp_name in sorted(amp_names):
@@ -357,7 +360,11 @@ class AmpCurve(Curve):
             self.data[name] = (wavelength[idx], efficiency[idx])
 
     def __eq__(self, other):
+        if not isinstance(other, type(self)):
+            return NotImplemented
         if not self.compare_metadata(other):
+            return False
+        if self.data.keys() != other.data.keys():
             return False
         for k in self.data:
             if not numpy.array_equal(self.data[k][0], other.data[k][0]):

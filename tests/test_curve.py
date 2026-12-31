@@ -162,6 +162,29 @@ class CurveTestCase(lsst.utils.tests.TestCase):
         self.curve_tester(algorithms.AmpCurve, args)
         self.interp_tester(algorithms.AmpCurve, args, amplist)
 
+    def test_detector_curve_equality(self):
+        """Test that curves with different values are different."""
+        curve = algorithms.DetectorCurve(self.wavelength, self.efficiency, self.metadata)
+        self.assertEqual(curve, algorithms.DetectorCurve(self.wavelength, self.efficiency, self.metadata))
+        self.assertNotEqual(curve, algorithms.DetectorCurve(self.wavelength, 0.5*self.efficiency,
+                                                            self.metadata))
+        self.assertNotEqual(curve, algorithms.DetectorCurve(1.1*self.wavelength, self.efficiency,
+                                                            self.metadata))
+        self.assertNotEqual(curve, 1)
+
+    def test_amp_curve_equality(self):
+        """Test that curves for different amplifiers are different, in either
+        order.
+        """
+        n = len(self.wavelength)
+        both = algorithms.AmpCurve(["A"]*n + ["B"]*n, np.concatenate([self.wavelength]*2),
+                                   np.concatenate([self.efficiency]*2), self.metadata)
+        self.assertEqual(sorted(both.data), ["A", "B"])
+        self.assertEqual(len(both.data["A"][0]), n)
+        one = algorithms.AmpCurve(np.array(["A"]*n), self.wavelength, self.efficiency, self.metadata)
+        self.assertNotEqual(one, both)
+        self.assertNotEqual(both, one)
+
 
 class TestMemory(lsst.utils.tests.MemoryTestCase):
     pass
