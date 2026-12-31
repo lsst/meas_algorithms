@@ -1021,8 +1021,11 @@ class SourceDetectionTask(pipeBase.Task):
             if len(newPeaks) > 0:
                 del oldPeaks[:]
                 oldPeaks.extend(newPeaks)
-            else:
+            elif threshold.getPolarity():
                 del oldPeaks[1:]
+            else:
+                # Peaks are sorted from the most positive to the most negative.
+                del oldPeaks[:-1]
 
     @staticmethod
     def setEdgeBits(maskedImage, goodBBox, edgeBitmask):
