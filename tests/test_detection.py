@@ -287,6 +287,21 @@ class SourceDetectionTaskTestCase(lsst.utils.tests.TestCase):
         backgroundImage = background.getImage()
         self.assertFloatsAlmostEqual(np.mean(backgroundImage.array), sky, atol=0.1)
 
+    def test_reEstimateBackgroundWithWideBackground(self):
+        """Test that the background is subtracted if there is a temporary wide
+        background too.
+        """
+        exposure, schema, _, _, _ = self._create_exposure(bigBbox=True)
+        exposure.image.array[:, :] += 100.0
+
+        config = SourceDetectionTask.ConfigClass()
+        config.reEstimateBackground = True
+        config.doTempWideBackground = True
+        task = SourceDetectionTask(config=config, schema=schema)
+        task.detectFootprints(exposure=exposure, doSmooth=True, sigma=2.0)
+
+        self.assertLess(abs(np.median(exposure.image.array)), 1.0)
+
     def test_updatePeaks_keeps_brightest(self):
         """Test that the peak farthest from zero is kept if there are no new
         peaks.

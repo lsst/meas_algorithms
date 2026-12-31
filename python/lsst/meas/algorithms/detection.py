@@ -865,16 +865,18 @@ class SourceDetectionTask(pipeBase.Task):
             results.negative = self.setPeakSignificance(middle, results.negative, results.negativeThreshold,
                                                         negative=True)
 
-            if self.config.reEstimateBackground:
-                self.reEstimateBackground(
-                    maskedImage,
-                    results.background,
-                    backgroundToPhotometricRatio=backgroundToPhotometricRatio,
-                )
+        # The temporary wide background is part of the image again, so that it
+        # can be subtracted here.
+        if self.config.reEstimateBackground:
+            self.reEstimateBackground(
+                maskedImage,
+                results.background,
+                backgroundToPhotometricRatio=backgroundToPhotometricRatio,
+            )
 
-            self.clearUnwantedResults(maskedImage.getMask(), results)
+        self.clearUnwantedResults(maskedImage.getMask(), results)
 
-            self.display(exposure, results, middle)
+        self.display(exposure, results, middle)
 
         return results
 
