@@ -94,6 +94,37 @@ class DynamicDetectionTest(lsst.utils.tests.TestCase):
         config.doThresholdScaling = False
         self.check(1.0, config)
 
+    def testNoBrightPrelimDetection(self):
+        """Check that dynamic detection runs when doBrightPrelimDetection is
+        False.
+        """
+        config = DynamicDetectionTask.ConfigClass()
+        config.doBrightPrelimDetection = False
+        self.check(1.0, config)
+
+    def testExcludeMaskPlanes(self):
+        """Check that nothing is detected in pixels with an excluded mask
+        plane.
+        """
+        box = self.exposure.getBBox()
+        region = Box2I(box.getMin(), Extent2I(box.getWidth()//2, box.getHeight()))
+        self.exposure[region].mask.array |= self.exposure.mask.getPlaneBitMask("SUSPECT")
+
+        def countPeaks(excludeMaskPlanes):
+            config = DynamicDetectionTask.ConfigClass()
+            config.excludeMaskPlanes = excludeMaskPlanes
+            schema = SourceTable.makeMinimalSchema()
+            task = DynamicDetectionTask(config=config, schema=schema)
+            results = task.run(SourceTable.make(schema), self.exposure.clone(), expId=12345)
+            inside = [region.contains(peak.getI()) for footprint in results.positive.getFootprints()
+                      for peak in footprint.getPeaks()]
+            return sum(inside), len(inside) - sum(inside)
+
+        excluded, others = countPeaks([])
+        self.assertGreater(excluded, 0)
+        self.assertGreater(others, 0)
+        self.assertEqual(countPeaks(["SUSPECT"])[0], 0)
+
     def testNoBackgroundTweak(self):
         """Check that dynamic detection runs when doBackgroundTweak is False.
         """

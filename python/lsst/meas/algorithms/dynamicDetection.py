@@ -484,6 +484,9 @@ class DynamicDetectionTask(SourceDetectionTask):
             psf = self.getPsf(exposure, sigma=sigma)
             convolveResults = self.convolveImage(maskedImage, psf, doSmooth=doSmooth)
 
+            self.removeBadPixels(convolveResults.middle)
+
+            factorNeg = 1.0
             if self.config.doThresholdScaling:
                 if self.config.doBrightPrelimDetection:
                     brightDetectedMask, brightFactorNeg = self._computeBrightDetectionMask(
@@ -496,7 +499,6 @@ class DynamicDetectionTask(SourceDetectionTask):
             else:
                 prelim = None
                 factor = 1.0
-                factorNeg = 1.0
 
             # seed needs to fit in a C++ 'int' so pybind doesn't choke on it
             seed = (expId if expId is not None else int(maskedImage.image.array.sum())) % (2**31 - 1)
@@ -619,6 +621,7 @@ class DynamicDetectionTask(SourceDetectionTask):
             try:
                 self.clearMask(exposure.mask)
                 convolveResults = self.convolveImage(maskedImage, psf, doSmooth=doSmooth)
+                self.removeBadPixels(convolveResults.middle)
                 # Don't use factorNeg if the image has had its background
                 # subtracted after source detection.
                 tweakFactorNeg = None if self.config.reEstimateBackground else factorNeg

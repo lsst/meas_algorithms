@@ -24,6 +24,7 @@ import unittest
 import numpy as np
 
 import lsst.geom
+import lsst.afw.detection as afwDet
 import lsst.afw.table as afwTable
 import lsst.afw.image as afwImage
 import lsst.afw.math as afwMath
@@ -285,6 +286,48 @@ class SourceDetectionTaskTestCase(lsst.utils.tests.TestCase):
 
         backgroundImage = background.getImage()
         self.assertFloatsAlmostEqual(np.mean(backgroundImage.array), sky, atol=0.1)
+
+    def test_reEstimateBackgroundWithWideBackground(self):
+        """Test that the background is subtracted if there is a temporary wide
+        background too.
+        """
+        exposure, schema, _, _, _ = self._create_exposure(bigBbox=True)
+        exposure.image.array[:, :] += 100.0
+
+        config = SourceDetectionTask.ConfigClass()
+        config.reEstimateBackground = True
+        config.doTempWideBackground = True
+        task = SourceDetectionTask(config=config, schema=schema)
+        task.detectFootprints(exposure=exposure, doSmooth=True, sigma=2.0)
+
+        self.assertLess(abs(np.median(exposure.image.array)), 1.0)
+
+    def test_updatePeaks_keeps_brightest(self):
+        """Test that the peak farthest from zero is kept if there are no new
+        peaks.
+        """
+        config = SourceDetectionTask.ConfigClass()
+        config.nPeaksMaxSimple = 1
+        task = SourceDetectionTask(config=config, schema=afwTable.SourceTable.makeMinimalSchema())
+        for sign in (1, -1):
+            with self.subTest(sign=sign):
+                image = afwImage.MaskedImageF(60, 20)
+                image.variance.array[:] = 1.0
+                image.image.array[5:15, 5:55] = 10*sign
+                image.image.array[10, 10] = 20*sign
+                image.image.array[10, 30] = 40*sign
+                image.image.array[10, 50] = 30*sign
+                threshold = afwDet.Threshold(5.0, afwDet.Threshold.VALUE, sign > 0)
+                footprints = afwDet.FootprintSet(image, threshold, "", 1)
+                self.assertEqual(len(footprints.getFootprints()), 1)
+                self.assertGreater(len(footprints.getFootprints()[0].getPeaks()), 1)
+
+                tooHigh = afwDet.Threshold(100.0, afwDet.Threshold.VALUE, sign > 0)
+                task.updatePeaks(footprints, image, tooHigh)
+
+                peaks = footprints.getFootprints()[0].getPeaks()
+                self.assertEqual([(peak.getIx(), peak.getIy()) for peak in peaks], [(30, 10)])
+                self.assertEqual(peaks[0].getPeakValue(), 40*sign)
 
     def test_reEstimateBackgroundWithFlatRatio(self):
         exp, schema, _, _, _ = self._create_exposure(bigBbox=True)

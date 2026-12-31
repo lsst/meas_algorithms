@@ -140,6 +140,29 @@ class InterpolationTestCase(lsst.utils.tests.TestCase):
 
         self.assertTrue(np.isfinite(mi.image[56, 51, afwImage.LOCAL]))
 
+    def testEdgeFallbackLevel(self):
+        """Test that a constant added to the image and to the fallback value
+        is added to the interpolated pixels, for defects at an edge.
+        """
+        psf = algorithms.DoubleGaussianPsf(15, 15, 5/(2*math.sqrt(2*math.log(2))))
+        rng = np.random.Generator(np.random.MT19937(5))
+        data = rng.uniform(100, 110, (4, 40)).astype(np.float32)
+
+        def interpolate(level, bbox):
+            mi = afwImage.MaskedImageF(40, 4)
+            mi.image.array[:] = data + level
+            mi.variance.array[:] = 1.0
+            algorithms.interpolateOverDefects(mi, psf, [algorithms.Defect(bbox)], 105.0 + level, True)
+            return mi.image.array.copy()
+
+        for width in range(1, 13):
+            for x0 in (0, 40 - width):
+                with self.subTest(width=width, x0=x0):
+                    bbox = lsst.geom.BoxI(lsst.geom.PointI(x0, 0), lsst.geom.ExtentI(width, 4))
+                    difference = interpolate(1000.0, bbox) - interpolate(0.0, bbox)
+                    # The coefficients have four decimals.
+                    self.assertFloatsAlmostEqual(difference, np.full((4, 40), 1000.0), atol=0.2)
+
     @unittest.skipUnless(afwdataDir, "afwdata not available")
     def testEdge(self):
         """Test that we can interpolate to the edge"""

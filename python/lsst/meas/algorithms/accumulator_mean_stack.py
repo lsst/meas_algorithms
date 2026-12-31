@@ -119,7 +119,7 @@ class AccumulatorMeanStack:
             Weight to apply for weighted mean.
         """
         good_pixels = np.where(((masked_image.mask.array & self.bit_mask_value) == 0)
-                               & np.isfinite(masked_image.mask.array))
+                               & np.isfinite(masked_image.image.array))
 
         self.sum_weight[good_pixels] += weight
         self.sum_wdata[good_pixels] += weight*masked_image.image.array[good_pixels]

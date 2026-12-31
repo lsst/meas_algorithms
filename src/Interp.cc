@@ -263,7 +263,8 @@ static void do_defects(std::vector<Defect::Ptr> const &badList,  // list of bad 
                         }
                     }
                     nbad = badX1 - badX0 + 1;
-                    defectType = (03 << (nbad + 2)) | defectType;
+                    // Only one good pixel on the left if one pixel was filled.
+                    defectType = ((badX0 == 1 ? 01 : 03) << (nbad + 2)) | defectType;
                     defectPos = (badX0 > 1) ? ((badX1 < ncol - 2) ? Defect::MIDDLE : Defect::NEAR_RIGHT)
                                             : Defect::NEAR_LEFT;
                     break;
@@ -274,7 +275,8 @@ static void do_defects(std::vector<Defect::Ptr> const &badList,  // list of bad 
                         out[badX1] = fallbackValue;
                     }
                     nbad = badX1 - badX0 + 1;
-                    defectType = (03 << (nbad + 2)) | 03;
+                    // Only one good pixel on the right if one pixel was filled.
+                    defectType = (03 << (nbad + 2)) | (badX1 == ncol - 2 ? 02 : 03);
                     defectPos = (badX1 < ncol - 2) ? Defect::MIDDLE : Defect::NEAR_RIGHT;
                     break;
                 default:

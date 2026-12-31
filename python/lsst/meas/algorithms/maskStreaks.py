@@ -264,6 +264,7 @@ class LineProfile:
         self._maskWeights = self.weights[self.lineMask]
         self._mxmesh = self._xmesh[self.lineMask]
         self._mymesh = self._ymesh[self.lineMask]
+        self._goodPixels = None
 
     def _makeMaskedProfile(self, line, fitFlux=True):
         """Construct the line model in the masked region and calculate its
@@ -362,12 +363,13 @@ class LineProfile:
         reducedHessianChi : `np.ndarray`
             Hessian of the chi2 with respect to rho, theta, invSigma.
         """
+        if not grad:
+            return self._lineChi2Only(line)
+
         # Calculate chi2
         model, dModel = self._makeMaskedProfile(line)
         chi2 = (self._maskWeights * (self._maskData - model)**2).sum()
         maskSize = (self._maskWeights != 0).sum()
-        if not grad:
-            return chi2.sum() / maskSize
 
         # Calculate derivative and Hessian of chi2
         derivChi2 = ((-2 * self._maskWeights * (self._maskData - model))[None, :] * dModel).sum(axis=1)
@@ -377,6 +379,53 @@ class LineProfile:
         reducedDChi = derivChi2 / maskSize
         reducedHessianChi = hessianChi2 / maskSize
         return reducedChi, reducedDChi, reducedHessianChi
+
+    def _lineChi2Only(self, line):
+        """Calculate the reduced chi2 between the data and the model without
+        its derivatives.
+
+        The line search calls this about ten times for each step of the fit, so
+        it makes no arrays for the derivatives and leaves out the pixels with a
+        weight of zero.
+
+        Parameters
+        ----------
+        line : `Line`
+            `Line` parameters for which to build model and calculate chi2.
+
+        Returns
+        -------
+        reducedChi : `float`
+            Reduced chi2 of the model.
+        """
+        if self._goodPixels is None:
+            good = self._maskWeights != 0
+            self._goodPixels = tuple(array[good] for array in (self._mxmesh, self._mymesh,
+                                                               self._maskData, self._maskWeights))
+        x, y, data, weights = self._goodPixels
+
+        radtheta = np.deg2rad(line.theta)
+        base = np.cos(radtheta) * x
+        base += np.sin(radtheta) * y
+        base -= line.rho
+        base *= line.sigma**-1
+        base *= base
+        base += 1
+        # The Moffat profile base**-2.5; a square root is faster than a power.
+        profile = np.sqrt(base)
+        profile *= base
+        profile *= base
+        np.reciprocal(profile, out=profile)
+
+        weightedProfile = weights * profile
+        flux = (weightedProfile * data).sum() / (weightedProfile * profile).sum()
+        if np.isnan(flux):
+            flux = 0
+        profile *= flux
+        residual = data - profile
+        residual *= residual
+        residual *= weights
+        return residual.sum() / len(data)
 
     def _rejectOutliers(self, line):
         """Reject outlier pixels.
@@ -431,6 +480,7 @@ class LineProfile:
         tmpWeights = self._maskWeights[self._maskWeights != 0]
         tmpWeights[outlierPix] = 0
         self._maskWeights[self._maskWeights != 0] = tmpWeights
+        self._goodPixels = None
 
         nOutliers = outlierPix.sum()
 
@@ -701,7 +751,7 @@ class MaskStreaksTask(pipeBase.Task):
             satMask = mask.getPlaneBitMask("SAT")
             satMask = (mask.array & mask.getPlaneBitMask("SAT"))
             satDetMask = (satMask != 0) & (detectionMask != 0)
-            satDetIm = lsst.afw.image.Mask(satDetMask.astype(np.int32))
+            satDetIm = lsst.afw.image.Mask(satDetMask.astype(np.int32), xy0=mask.getXY0())
             satSpanSet = SpanSet.fromMask(satDetIm, 1).split()
             for sset in satSpanSet:
                 sset_dilated = sset.dilated(self.config.saturatedDetectionsDilation)
