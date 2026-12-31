@@ -311,7 +311,8 @@ class ComputeRoughPsfShapeletsTask(Task):
         result.shapelet.getEllipse().setCore(result.mean_shape)
         result.shapelet.changeBasisType(LAGUERRE)
         result.radial = result.shapelet.getCoefficients()[
-            [computeOffset(i) for i in range(0, self.config.shapelet_order + 1, 2)]
+            # The radial term is the last one of each even order.
+            [computeOffset(i + 1) - 1 for i in range(0, self.config.shapelet_order + 1, 2)]
         ]
         self.log.info("Rough PSF shapelet radial terms: %s.", result.radial)
         result = self.compute_shapelets_only_iq_score(result)
